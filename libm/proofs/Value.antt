@@ -1,0 +1,173 @@
+-- Copyright 2026 The libm-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The exact value of a float, and of its whole part.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use not, ⊤
+from RattleGenerated.Prelude use Bool, cond, false, true, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≡◌, ◌≤◌
+from RattleIeee.Arithmetic use Rounding, ratio_floor, round_with, ties_away, ties_even, to_whole, toward_negative, toward_positive, toward_zero
+from RattleIeee.Float use Float, Format, canonicalize, down, fin, inf, nan, up
+from RattleIeee.Round use round
+from RattleSep.Proofs.Floats use same_quotient, same_value
+from RattleSep.Proofs.Ieee.Class use fits
+from RattleSep.Proofs.Ieee.Exact use HasValue
+from RattleSep.Proofs.Ieee.Fits use down_pos
+from RattleTriples.Tests use T
+from native.Nat use
+    add-mul, div-eq_of_lt-le, eq_of_mul-eq-mul_right, le_of_mul-le-mul_right, lt_of_mul-lt-mul_right, mul-le-mul_right,
+    mul-div_left, mul-lt-mul_of_pos_right, mul-one, mul_assoc, mul_comm, mul_right_comm, one-mul
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+-- A float with a value is finite, so the canonical one is itself.
+pub canon-fin : (x : Float) (s : Bool) (v c : ℕ) → HasValue x s v c → canonicalize x ≡ x
+canon-fin (nan _ _ _) _ _ _ h = absurd h
+canon-fin (inf _) _ _ _ h = absurd h
+canon-fin (fin _ _ _) _ _ _ h = refl
+
+-- Two floats of a format with the same value are the same float.
+pub unique : (f : Format) (a b : Float) (s : Bool) (v c : ℕ) → 0 < c → T (fits f a) → T (fits f b)
+    → HasValue a s v c → HasValue b s v c → a ≡ b
+unique f a (nan _ _ _) s v c pos fa fb ha hb = absurd hb
+unique f a (inf _) s v c pos fa fb ha hb = absurd hb
+unique f (nan _ _ _) (fin t n d) s v c pos fa fb ha hb = absurd ha
+unique f (inf _) (fin t n d) s v c pos fa fb ha hb = absurd ha
+unique f (fin r m e) (fin t n d) s v c pos fa fb ha hb =
+    let scaled : m * up e * down d * c ≡ n * up d * down e * c =
+      mul_right_comm (m * up e) (down d) c ∙ ap (λ w. w * down d) ha.1 ∙ mul_right_comm v (down e) (down d)
+        ∙ ap (λ w. w * down e) (sym hb.1) ∙ mul_right_comm (n * up d) c (down e) in
+    same_value f (fin r m e) t n d fa fb
+      (ha.0 ∙ sym hb.0, eq_of_mul-eq-mul_right c pos (m * up e * down d) (n * up d * down e) scaled)
+
+-- The whole part toward zero of a float with value v / c.
+pub trunc-of-value : (f : Format) (x : Float) (s : Bool) (v c : ℕ) → 0 < c → HasValue x s v c
+    → to_whole toward_zero f x ≡ round f s (v / c) 1
+trunc-of-value f (nan _ _ _) s v c pos h = absurd h
+trunc-of-value f (inf _) s v c pos h = absurd h
+trunc-of-value f (fin true m e) s v c pos h =
+    let q : m * up e / down e ≡ v / c =
+      ap (λ w. w / down e) (sym (mul-one (m * up e))) ∙ same_quotient (m * up e) v 1 (down e) c (down_pos e) pos h.1
+        ∙ ap (λ w. w / c) (mul-one v) in
+    ap (λ n. round f true n 1) q ∙ ap (λ t. round f t (v / c) 1) h.0
+trunc-of-value f (fin false m e) s v c pos h =
+    let q : m * up e / down e ≡ v / c =
+      ap (λ w. w / down e) (sym (mul-one (m * up e))) ∙ same_quotient (m * up e) v 1 (down e) c (down_pos e) pos h.1
+        ∙ ap (λ w. w / c) (mul-one v) in
+    ap (λ n. round f false n 1) q ∙ ap (λ t. round f t (v / c) 1) h.0
+
+-- The value of a float in other units.
+pub rescale : (x : Float) (s : Bool) (v c k : ℕ) → 0 < k → HasValue x s (v * k) (c * k) → HasValue x s v c
+rescale (nan _ _ _) _ _ _ _ _ h = absurd h
+rescale (inf _) _ _ _ _ _ h = absurd h
+rescale (fin r m e) s v c k pos h =
+    (h.0, eq_of_mul-eq-mul_right k pos (m * up e * c) (v * down e)
+      (mul_assoc (m * up e) c k ∙ h.1 ∙ mul_right_comm v k (down e)))
+
+-- The ceiling of a / d is the w whose multiple is the first not below a.
+pub ceil-char : (a d w : ℕ) → 0 < d → a ≤ w * d → w * d < a + d → (a + d - 1) / d ≡ w
+ceil-char a d w pos lo hi =
+    let dist : (w + 1) * d ≡ w * d + d = add-mul w 1 d ∙ ap (λ n. w * d + n) (one-mul d) in
+    let above : a + d - 1 < (w + 1) * d = subst (λ n. a + d - 1 < n) (sym dist) (omega only (lo, pos)) in
+    div-eq_of_lt-le d (omega only (hi)) above
+
+-- The same bounds in other units.
+pub up-units : (a d v c w : ℕ) → 0 < c → 0 < d → a * c ≡ v * d → v ≤ w * c → w * c < v + c
+    → (a ≤ w * d) × (w * d < a + d)
+up-units a d v c w pc pd same lo hi =
+    let l1 : v * d ≤ w * c * d = mul-le-mul_right d lo in
+    let l2 : w * c * d ≡ w * d * c = mul_right_comm w c d in
+    let lo' : a ≤ w * d = le_of_mul-le-mul_right (omega only (l1, l2, same)) pc in
+    let h1 : w * c * d < (v + c) * d = mul-lt-mul_of_pos_right hi pd in
+    let h2 : (v + c) * d ≡ v * d + c * d = add-mul v c d in
+    let h3 : (a + d) * c ≡ a * c + d * c = add-mul a d c in
+    let h4 : c * d ≡ d * c = mul_comm c d in
+    let hi' : w * d < a + d = lt_of_mul-lt-mul_right c (omega only (h1, h2, h3, h4, l2, same)) in
+    (lo', hi')
+
+-- The four whole parts toward a side, by the value of the float.
+pub floor-pos : (f : Format) (x : Float) (v c : ℕ) → 0 < c → HasValue x false v c
+    → to_whole toward_negative f x ≡ round f false (v / c) 1
+floor-pos f (nan _ _ _) v c pos h = absurd h
+floor-pos f (inf _) v c pos h = absurd h
+floor-pos f (fin false m e) v c pos h =
+    let q : m * up e / down e ≡ v / c =
+      ap (λ w. w / down e) (sym (mul-one (m * up e))) ∙ same_quotient (m * up e) v 1 (down e) c (down_pos e) pos h.1
+        ∙ ap (λ w. w / c) (mul-one v) in
+    ap (λ n. round f false n 1) q
+floor-pos f (fin true m e) v c pos h = let no : ⊥ = cc (h.0) in absurd no
+
+pub ceil-neg : (f : Format) (x : Float) (v c : ℕ) → 0 < c → HasValue x true v c
+    → to_whole toward_positive f x ≡ round f true (v / c) 1
+ceil-neg f (nan _ _ _) v c pos h = absurd h
+ceil-neg f (inf _) v c pos h = absurd h
+ceil-neg f (fin true m e) v c pos h =
+    let q : m * up e / down e ≡ v / c =
+      ap (λ w. w / down e) (sym (mul-one (m * up e))) ∙ same_quotient (m * up e) v 1 (down e) c (down_pos e) pos h.1
+        ∙ ap (λ w. w / c) (mul-one v) in
+    ap (λ n. round f true n 1) q
+ceil-neg f (fin false m e) v c pos h = let no : ⊥ = cc (h.0) in absurd no
+
+pub floor-neg : (f : Format) (x : Float) (v c w : ℕ) → 0 < c → HasValue x true v c → v ≤ w * c → w * c < v + c
+    → to_whole toward_negative f x ≡ round f true w 1
+floor-neg f (nan _ _ _) v c w pos h lo hi = absurd h
+floor-neg f (inf _) v c w pos h lo hi = absurd h
+floor-neg f (fin true m e) v c w pos h lo hi =
+    let b = up-units (m * up e) (down e) v c w pos (down_pos e) h.1 lo hi in
+    ap (λ n. round f true n 1) (ceil-char (m * up e) (down e) w (down_pos e) b.0 b.1)
+floor-neg f (fin false m e) v c w pos h lo hi = let no : ⊥ = cc (h.0) in absurd no
+
+pub ceil-pos : (f : Format) (x : Float) (v c w : ℕ) → 0 < c → HasValue x false v c → v ≤ w * c → w * c < v + c
+    → to_whole toward_positive f x ≡ round f false w 1
+ceil-pos f (nan _ _ _) v c w pos h lo hi = absurd h
+ceil-pos f (inf _) v c w pos h lo hi = absurd h
+ceil-pos f (fin false m e) v c w pos h lo hi =
+    let b = up-units (m * up e) (down e) v c w pos (down_pos e) h.1 lo hi in
+    ap (λ n. round f false n 1) (ceil-char (m * up e) (down e) w (down_pos e) b.0 b.1)
+ceil-pos f (fin true m e) v c w pos h lo hi = let no : ⊥ = cc (h.0) in absurd no
+
+-- The roundings to a whole number that go one way, and whether they go away from zero for a sign.
+abbrev pub Directed : Rounding → Type 0
+Directed toward_zero = ⊤
+Directed toward_negative = ⊤
+Directed toward_positive = ⊤
+Directed ties_away = ⊥
+Directed ties_even = ⊥
+
+abbrev pub away : Rounding → Bool → Bool
+away toward_zero s = false
+away toward_negative s = s
+away toward_positive s = not s
+away ties_away s = false
+away ties_even s = false
+
+-- Toward zero: the quotient.
+pub near-of-value : (r : Rounding) → Directed r → (f : Format) (x : Float) (s : Bool) (v c : ℕ) → 0 < c
+    → HasValue x s v c → away r s ≡ false → to_whole r f x ≡ round f s (v / c) 1
+near-of-value toward_zero d f x s v c p h a = trunc-of-value f x s v c p h
+near-of-value toward_negative d f x false v c p h a = floor-pos f x v c p h
+near-of-value toward_negative d f x true v c p h a = let no : ⊥ = cc (a) in absurd no
+near-of-value toward_positive d f x true v c p h a = ceil-neg f x v c p h
+near-of-value toward_positive d f x false v c p h a = let no : ⊥ = cc (a) in absurd no
+near-of-value ties_away d f x s v c p h a = absurd d
+near-of-value ties_even d f x s v c p h a = absurd d
+
+-- Away from zero: the first whole number not below the value.
+pub far-of-value : (r : Rounding) (f : Format) (x : Float) (s : Bool) (v c w : ℕ) → 0 < c
+    → HasValue x s v c → away r s ≡ true → v ≤ w * c → w * c < v + c → to_whole r f x ≡ round f s w 1
+far-of-value toward_zero f x s v c w p h a lo hi = let no : ⊥ = cc (a) in absurd no
+far-of-value toward_negative f x true v c w p h a lo hi = floor-neg f x v c w p h lo hi
+far-of-value toward_negative f x false v c w p h a lo hi = let no : ⊥ = cc (a) in absurd no
+far-of-value toward_positive f x false v c w p h a lo hi = ceil-pos f x v c w p h lo hi
+far-of-value toward_positive f x true v c w p h a lo hi = let no : ⊥ = cc (a) in absurd no
+far-of-value ties_away f x s v c w p h a lo hi = let no : ⊥ = cc (a) in absurd no
+far-of-value ties_even f x s v c w p h a lo hi = let no : ⊥ = cc (a) in absurd no
+
+-- A whole value is its own whole part, either way.
+pub exact-of-value : (r : Rounding) → Directed r → (f : Format) (x : Float) (s : Bool) (w c : ℕ) → 0 < c
+    → HasValue x s (w * c) c → to_whole r f x ≡ round f s w 1
+exact-of-value r d f x s w c p h = by-away (away r s) refl
+  where
+    by-away : (a : Bool) → away r s ≡ a → to_whole r f x ≡ round f s w 1
+    by-away false same =
+      near-of-value r d f x s (w * c) c p h same ∙ ap (λ n. round f s n 1) (mul-div_left w p)
+    by-away true same = far-of-value r f x s (w * c) c w p h same (omega only) (omega only (p))

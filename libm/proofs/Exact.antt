@@ -1,0 +1,459 @@
+-- Copyright 2026 The libm-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The answers for the functions that work on the bits of a float.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Exact ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, bit_or, suc
+from Rattle.libm.crate.needs use
+    exact-fmin-returns-goal, exact-fminf-returns-goal, exact-fmax-returns-goal, exact-fmaxf-returns-goal,
+    exact-trunc-returns-goal, exact-trunc-returns-then-field-ge1075-goal, exact-trunc-returns-then-field-lt1023-goal,
+    exact-trunc-returns-then-ix-eq0-goal, exact-copysign-returns-goal,
+    exact-floor-returns-goal, exact-floor-returns-then-field-ge1075-goal, exact-floor-returns-then-ix-eq0-goal,
+    exact-floor-returns-then-field-ge1023-goal, exact-ceil-returns-goal, exact-ceil-returns-then-field-ge1075-goal,
+    exact-ceil-returns-then-ix-eq0-goal, exact-ceil-returns-then-field-ge1023-goal, exact-copysignf-returns-goal, exact-fabs-returns-goal, exact-fabsf-returns-goal
+from Rattle.libm.crate.proofs.Whole64 use
+    dir-big, dir-mid, dir-special, field-is, finish, finish-r, mask-is, mask-pow, small-near, small-one, small-zero,
+    trunc-big, trunc-mid, trunc-small, trunc-special
+from Rattle.libm.crate.proofs.Value use Directed, away
+from Rattle.libm.crate.proofs.Fields use sign-of_bits
+from RattleIeee.Arithmetic use Rounding, toward_negative, toward_positive
+from RattleGenerated.Prelude use Bool, not, true
+from RattleIeee.Arithmetic use to_whole, toward_zero
+from native.Bits use bit_and-bit_not-two-pow-sub-one, bit_and-two-pow, bit_and-two-pow-sub-one
+from native.Nat use div-add-mod, mod-lt, mul_comm
+from native.Bits use two-pow-pos
+from Prim.Native.Nat use zero
+from RattleGenerated.Prelude use ◌≤◌, ◌⊎◌, ◌*◌, ◌/◌
+from std.Path use subst
+from Rattle.libm.crate.proofs.Order use greater-code, lesser-code, times-one
+from Rattle.libm.crate.proofs.Fields use abs-bits, copy-bits, low-mask, sign-or, top-bit
+from RattleGenerated.Prelude use cond, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≡◌
+from RattleIeee.Bits use of_bits, to_bits, top
+from RattleIeee.Float use Float, binary32, binary64
+from RattleSep.Proofs.Ieee.Bits use of_bits-to_bits, to_bits-lt
+from RattleIeee.Float use canonicalize, fin, is_nan, is_sign_negative, with_sign
+from RattleIeee.Arithmetic use mul
+from RattleIeee.Compare use lt
+from RattleGenerated.Prelude use false, inl, inr, pos, ◌||◌
+from native.Bool use leb
+from native.Bits use test_bit
+from std.Path use ap, refl, sym, ◌∙◌
+
+pub exact-fabs-returns {𝓁} : exact-fabs-returns-goal {𝓁}
+exact-fabs-returns known =
+  let b = known.to_bits.result in
+  let mask : bit_and b 9223372036854775807 ≡ b % 2 ^ 63 = low-mask 63 b in
+  known.from_bits.ensures.value ∙ ap (of_bits binary64) (mask ∙ ap (λ v. v % 2 ^ 63) known.to_bits.ensures.value)
+    ∙ abs-bits binary64 known.args.x known.ranges.x.0
+
+pub exact-fabsf-returns {𝓁} : exact-fabsf-returns-goal {𝓁}
+exact-fabsf-returns known =
+  let b = known.to_bits.result in
+  let mask : bit_and b 2147483647 ≡ b % 2 ^ 31 = low-mask 31 b in
+  known.from_bits.ensures.value ∙ ap (of_bits binary32) (mask ∙ ap (λ v. v % 2 ^ 31) known.to_bits.ensures.value)
+    ∙ abs-bits binary32 known.args.x known.ranges.x.0
+
+pub exact-copysign-returns {𝓁} : exact-copysign-returns-goal {𝓁}
+exact-copysign-returns known =
+  let bx = known.to_bits-ux.result in
+  let by = known.to_bits-uy.result in
+  let x = known.args.x in
+  let y = known.args.y in
+  let hx : bx ≡ to_bits binary64 x = known.to_bits-ux.ensures.value in
+  let hy : by ≡ to_bits binary64 y = known.to_bits-uy.ensures.value in
+  let held_y = known.ranges.y.0 in
+  let wide : by < 2 ^ suc 63 = rw hy (to_bits-lt binary64 y held_y) in
+  let low : known.ux.result ≡ bx % 2 ^ 63 = known.ux.is ∙ low-mask 63 bx in
+  let small : known.ux.result < 2 ^ 63 = omega (low) in
+  let both : known.ux-2.result ≡ to_bits binary64 x % top binary64 + cond (leb (top binary64) by) (top binary64) 0 =
+    known.ux-2.is ∙ sign-or 63 known.ux.result by small
+      ∙ ap (λ u. u + cond (test_bit by 63) (2 ^ 63) 0) (low ∙ ap (λ v. v % 2 ^ 63) hx)
+      ∙ ap (λ t. to_bits binary64 x % 2 ^ 63 + cond t (2 ^ 63) 0) (top-bit 63 by wide) in
+  let sign : of_bits binary64 by ≡ y = rw hy (of_bits-to_bits binary64 y held_y) in
+  known.from_bits.ensures.value ∙ ap (of_bits binary64) both ∙ copy-bits binary64 x known.ranges.x.0 by
+    ∙ ap (λ v. with_sign (is_sign_negative v) x) sign
+
+pub exact-copysignf-returns {𝓁} : exact-copysignf-returns-goal {𝓁}
+exact-copysignf-returns known =
+  let bx = known.to_bits-ux.result in
+  let by = known.to_bits-uy.result in
+  let x = known.args.x in
+  let y = known.args.y in
+  let hx : bx ≡ to_bits binary32 x = known.to_bits-ux.ensures.value in
+  let hy : by ≡ to_bits binary32 y = known.to_bits-uy.ensures.value in
+  let held_y = known.ranges.y.0 in
+  let wide : by < 2 ^ suc 31 = rw hy (to_bits-lt binary32 y held_y) in
+  let low : known.ux.result ≡ bx % 2 ^ 31 = known.ux.is ∙ low-mask 31 bx in
+  let small : known.ux.result < 2 ^ 31 = omega (low) in
+  let both : known.ux-2.result ≡ to_bits binary32 x % top binary32 + cond (leb (top binary32) by) (top binary32) 0 =
+    known.ux-2.is ∙ sign-or 31 known.ux.result by small
+      ∙ ap (λ u. u + cond (test_bit by 31) (2 ^ 31) 0) (low ∙ ap (λ v. v % 2 ^ 31) hx)
+      ∙ ap (λ t. to_bits binary32 x % 2 ^ 31 + cond t (2 ^ 31) 0) (top-bit 31 by wide) in
+  let sign : of_bits binary32 by ≡ y = rw hy (of_bits-to_bits binary32 y held_y) in
+  known.from_bits.ensures.value ∙ ap (of_bits binary32) both ∙ copy-bits binary32 x known.ranges.x.0 by
+    ∙ ap (λ v. with_sign (is_sign_negative v) x) sign
+
+pub exact-fmin-returns {𝓁} : exact-fmin-returns-goal {𝓁}
+exact-fmin-returns known =
+  let x = known.args.x in
+  let y = known.args.y in
+  let res = known.after-if-is_nan.res in
+  let nan : known.is_nan.result ≡ is_nan y = known.is_nan.ensures.value in
+  let code : res ≡ cond (is_nan y || lt x y) x y = elim known.after-if-is_nan.branch [
+    | inl way ↦ way.res-is ∙ elim way.after-if-is_nan-2.branch [
+        | inl w ↦ grind_qf (w.if-is_nan.is, nan)
+        | inr w ↦ grind_qf (w.if-is_nan.is, w.if-x-y.is, nan)
+      ]
+    | inr way ↦ way.res-is ∙ grind_qf (way.if-is_nan.is, way.if-x-y.is, nan)
+  ] in
+  let one : of_bits binary64 4607182418800017408 ≡ fin false 1 (pos 0) = refl in
+  ap canonicalize known.from_bits.ensures.value ∙ known.to_bits.ensures.value
+    ∙ ap (λ v. mul binary64 v (of_bits binary64 4607182418800017408)) known.new.ensures.value
+    ∙ ap (mul binary64 (canonicalize res)) one
+    ∙ times-one binary64 res known.ranges-after-if-is_nan.res.0
+    ∙ ap canonicalize code ∙ lesser-code x y
+
+pub exact-fminf-returns {𝓁} : exact-fminf-returns-goal {𝓁}
+exact-fminf-returns known =
+  let x = known.args.x in
+  let y = known.args.y in
+  let res = known.after-if-is_nan.res in
+  let nan : known.is_nan.result ≡ is_nan y = known.is_nan.ensures.value in
+  let code : res ≡ cond (is_nan y || lt x y) x y = elim known.after-if-is_nan.branch [
+    | inl way ↦ way.res-is ∙ elim way.after-if-is_nan-2.branch [
+        | inl w ↦ grind_qf (w.if-is_nan.is, nan)
+        | inr w ↦ grind_qf (w.if-is_nan.is, w.if-x-y.is, nan)
+      ]
+    | inr way ↦ way.res-is ∙ grind_qf (way.if-is_nan.is, way.if-x-y.is, nan)
+  ] in
+  let one : of_bits binary32 1065353216 ≡ fin false 1 (pos 0) = refl in
+  ap canonicalize known.from_bits.ensures.value ∙ known.to_bits.ensures.value
+    ∙ ap (λ v. mul binary32 v (of_bits binary32 1065353216)) known.new.ensures.value
+    ∙ ap (mul binary32 (canonicalize res)) one
+    ∙ times-one binary32 res known.ranges-after-if-is_nan.res.0
+    ∙ ap canonicalize code ∙ lesser-code x y
+
+pub exact-fmax-returns {𝓁} : exact-fmax-returns-goal {𝓁}
+exact-fmax-returns known =
+  let x = known.args.x in
+  let y = known.args.y in
+  let res = known.after-if-is_nan.res in
+  let nan : known.is_nan.result ≡ is_nan x = known.is_nan.ensures.value in
+  let code : res ≡ cond (is_nan x || lt x y) y x = elim known.after-if-is_nan.branch [
+    | inl way ↦ way.res-is ∙ elim way.after-if-is_nan-2.branch [
+        | inl w ↦ grind_qf (w.if-is_nan.is, nan)
+        | inr w ↦ grind_qf (w.if-is_nan.is, w.if-x-y.is, nan)
+      ]
+    | inr way ↦ way.res-is ∙ grind_qf (way.if-is_nan.is, way.if-x-y.is, nan)
+  ] in
+  let one : of_bits binary64 4607182418800017408 ≡ fin false 1 (pos 0) = refl in
+  ap canonicalize known.from_bits.ensures.value ∙ known.to_bits.ensures.value
+    ∙ ap (λ v. mul binary64 v (of_bits binary64 4607182418800017408)) known.new.ensures.value
+    ∙ ap (mul binary64 (canonicalize res)) one
+    ∙ times-one binary64 res known.ranges-after-if-is_nan.res.0
+    ∙ ap canonicalize code ∙ greater-code x y
+
+pub exact-fmaxf-returns {𝓁} : exact-fmaxf-returns-goal {𝓁}
+exact-fmaxf-returns known =
+  let x = known.args.x in
+  let y = known.args.y in
+  let res = known.after-if-is_nan.res in
+  let nan : known.is_nan.result ≡ is_nan x = known.is_nan.ensures.value in
+  let code : res ≡ cond (is_nan x || lt x y) y x = elim known.after-if-is_nan.branch [
+    | inl way ↦ way.res-is ∙ elim way.after-if-is_nan-2.branch [
+        | inl w ↦ grind_qf (w.if-is_nan.is, nan)
+        | inr w ↦ grind_qf (w.if-is_nan.is, w.if-x-y.is, nan)
+      ]
+    | inr way ↦ way.res-is ∙ grind_qf (way.if-is_nan.is, way.if-x-y.is, nan)
+  ] in
+  let one : of_bits binary32 1065353216 ≡ fin false 1 (pos 0) = refl in
+  ap canonicalize known.from_bits.ensures.value ∙ known.to_bits.ensures.value
+    ∙ ap (λ v. mul binary32 v (of_bits binary32 1065353216)) known.new.ensures.value
+    ∙ ap (mul binary32 (canonicalize res)) one
+    ∙ times-one binary32 res known.ranges-after-if-is_nan.res.0
+    ∙ ap canonicalize code ∙ greater-code x y
+
+
+-- trunc: the bits that the code reads.
+mod _ (b : ℕ) (small : b < 2 ^ 64) (x : Float) (back : of_bits binary64 b ≡ x) where
+  pub trunc-whole : 1075 ≤ b % 2 ^ 63 / 2 ^ 52 → canonicalize x ≡ to_whole toward_zero binary64 x
+  trunc-whole big =
+      let below : b % 2 ^ 63 / 2 ^ 52 < 2048 = omega only (mod-lt b (two-pow-pos 63)) in
+      let cases : (b % 2 ^ 63 / 2 ^ 52 ≡ 2047) ⊎ (b % 2 ^ 63 / 2 ^ 52 < 2047) = omega only (below) in
+      elim cases [
+        | inl ones ↦ subst (λ y. canonicalize y ≡ to_whole toward_zero binary64 y) back (trunc-special b small ones)
+        | inr finite ↦
+            let k = b % 2 ^ 63 / 2 ^ 52 - 1 in
+            let field : b % 2 ^ 63 / 2 ^ 52 ≡ suc k = omega only (big) in
+            finish x x b back (sym back ∙ trunc-big b small k field (omega only (finite)) (omega only (big)))
+      ]
+
+  pub trunc-zero : (y : Float) → b % 2 ^ 63 / 2 ^ 52 < 1023 → y ≡ of_bits binary64 (bit_and b 9223372036854775808)
+      → canonicalize y ≡ to_whole toward_zero binary64 x
+  trunc-zero y below same =
+      let sign : bit_and b (2 ^ 63) ≡ cond (leb (2 ^ 63) b) (2 ^ 63) 0 =
+        bit_and-two-pow 63 b ∙ ap (λ c. cond c (2 ^ 63) 0) (top-bit 63 b small) in
+      finish x y b back (same ∙ ap (of_bits binary64) sign ∙ trunc-small b small below)
+
+  pub trunc-cut : (y : Float) (j : ℕ) → 1023 ≤ b % 2 ^ 63 / 2 ^ 52 → b % 2 ^ 63 / 2 ^ 52 < 1075
+      → j ≡ 52 - (b % 2 ^ 63 / 2 ^ 52 - 1023) → y ≡ of_bits binary64 (b / 2 ^ j * 2 ^ j)
+      → canonicalize y ≡ to_whole toward_zero binary64 x
+  trunc-cut y j low high jis same =
+      let k = b % 2 ^ 63 / 2 ^ 52 - 1 in
+      let field : b % 2 ^ 63 / 2 ^ 52 ≡ suc k = omega only (low) in
+      finish x y b back (same ∙ trunc-mid b small k j field (omega only (low, high, jis)) (omega only (jis)))
+
+pub exact-trunc-returns-then-field-ge1075 {𝓁} : exact-trunc-returns-then-field-ge1075-goal {𝓁}
+exact-trunc-returns-then-field-ge1075 known =
+  let b = known.to_bits-ix.result in
+  let x = known.args.x in
+  let back : of_bits binary64 b ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary64 x known.ranges.x.0) in
+  let field : known.field.result ≡ b % 2 ^ 63 / 2 ^ 52 = known.field.is ∙ field-is b in
+  trunc-whole b known.to_bits-ix.range x back (omega only (field, known.if-field-ge1075.is))
+
+pub exact-trunc-returns-then-field-lt1023 {𝓁} : exact-trunc-returns-then-field-lt1023-goal {𝓁}
+exact-trunc-returns-then-field-lt1023 known =
+  let b = known.to_bits-ix.result in
+  let x = known.args.x in
+  let back : of_bits binary64 b ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary64 x known.ranges.x.0) in
+  let field : known.field.result ≡ b % 2 ^ 63 / 2 ^ 52 = known.field.is ∙ field-is b in
+  trunc-zero b known.to_bits-ix.range x back known.from_bits.result (omega only (field, known.if-field-lt1023.is))
+    known.from_bits.ensures.value
+
+pub exact-trunc-returns-then-ix-eq0 {𝓁} : exact-trunc-returns-then-ix-eq0-goal {𝓁}
+exact-trunc-returns-then-ix-eq0 known =
+  let b = known.to_bits-ix.result in
+  let x = known.args.x in
+  let back : of_bits binary64 b ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary64 x known.ranges.x.0) in
+  let field : known.field.result ≡ b % 2 ^ 63 / 2 ^ 52 = known.field.is ∙ field-is b in
+  let i = known.field.result - 1023 in
+  let j = 52 - i in
+  let high : known.field.result < 1075 = known.if-field-ge1075.is in
+  let mask : known.m.result ≡ 2 ^ j - 1 = known.m.is ∙ mask-is i (omega only (high)) in
+  let none : b % 2 ^ j ≡ 0 = sym (bit_and-two-pow-sub-one j b) ∙ ap (bit_and b) (sym mask) ∙ known.if-ix-eq0.is in
+  let whole : x ≡ of_bits binary64 (b / 2 ^ j * 2 ^ j) =
+    let same : b ≡ b / 2 ^ j * 2 ^ j = omega only (div-add-mod b (2 ^ j), none, mul_comm (2 ^ j) (b / 2 ^ j)) in
+    sym back ∙ ap (of_bits binary64) same in
+  trunc-cut b known.to_bits-ix.range x back x j (omega only (field, known.if-field-lt1023.is)) (omega only (field, high))
+    (omega only (field)) whole
+
+pub exact-trunc-returns {𝓁} : exact-trunc-returns-goal {𝓁}
+exact-trunc-returns known =
+  let b = known.to_bits-ix.result in
+  let x = known.args.x in
+  let back : of_bits binary64 b ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary64 x known.ranges.x.0) in
+  let field : known.field.result ≡ b % 2 ^ 63 / 2 ^ 52 = known.field.is ∙ field-is b in
+  let i = known.field.result - 1023 in
+  let j = 52 - i in
+  let high : known.field.result < 1075 = known.if-field-ge1075.is in
+  let cut : bit_and b (2 ^ 64 - 1 - known.m.result) ≡ b / 2 ^ j * 2 ^ j =
+    ap (λ n. bit_and b (2 ^ 64 - 1 - n)) known.m.is ∙ ap (bit_and b) (mask-pow i (omega only (high)))
+      ∙ bit_and-bit_not-two-pow-sub-one 64 j b known.to_bits-ix.range in
+  trunc-cut b known.to_bits-ix.range x back known.from_bits-2.result j (omega only (field, known.if-field-lt1023.is))
+    (omega only (field, high)) (omega only (field)) (known.from_bits-2.ensures.value ∙ ap (of_bits binary64) cut)
+
+-- floor and ceil: the bits that the code reads, for either way.
+mod _ (r : Rounding) (directed : Directed r) (b : ℕ) (small : b < 2 ^ 64) (x : Float) (back : of_bits binary64 b ≡ x) where
+  pub dir-x-whole : 1075 ≤ b % 2 ^ 63 / 2 ^ 52 → canonicalize x ≡ to_whole r binary64 x
+  dir-x-whole big =
+      let below : b % 2 ^ 63 / 2 ^ 52 < 2048 = omega only (mod-lt b (two-pow-pos 63)) in
+      let cases : (b % 2 ^ 63 / 2 ^ 52 ≡ 2047) ⊎ (b % 2 ^ 63 / 2 ^ 52 < 2047) = omega only (below) in
+      elim cases [
+        | inl ones ↦ subst (λ y. canonicalize y ≡ to_whole r binary64 y) back (dir-special r directed b small ones)
+        | inr finite ↦
+            let k = b % 2 ^ 63 / 2 ^ 52 - 1 in
+            let field : b % 2 ^ 63 / 2 ^ 52 ≡ suc k = omega only (big) in
+            finish-r r x x b back (sym back ∙ dir-big r directed b small k field (omega only (finite)) (omega only (big)))
+      ]
+
+  pub dir-x-exact : (j : ℕ) → 1023 ≤ b % 2 ^ 63 / 2 ^ 52 → b % 2 ^ 63 / 2 ^ 52 < 1075
+      → j ≡ 52 - (b % 2 ^ 63 / 2 ^ 52 - 1023) → b % 2 ^ j ≡ 0 → canonicalize x ≡ to_whole r binary64 x
+  dir-x-exact j low high jis none =
+      let k = b % 2 ^ 63 / 2 ^ 52 - 1 in
+      let field : b % 2 ^ 63 / 2 ^ 52 ≡ suc k = omega only (low) in
+      finish-r r x x b back (sym back ∙ (dir-mid r directed b small k j field (omega only (low, high, jis)) (omega only (jis))).0 none)
+
+  pub dir-x-cut : (y : Float) (j iy : ℕ) → 1023 ≤ b % 2 ^ 63 / 2 ^ 52 → b % 2 ^ 63 / 2 ^ 52 < 1075
+      → j ≡ 52 - (b % 2 ^ 63 / 2 ^ 52 - 1023) → 0 < b % 2 ^ j
+      → iy ≡ b + cond (away r (leb (2 ^ 63) b)) (2 ^ j - 1) 0 → y ≡ of_bits binary64 (iy / 2 ^ j * 2 ^ j)
+      → canonicalize y ≡ to_whole r binary64 x
+  dir-x-cut y j iy low high jis some iy-is same =
+      let k = b % 2 ^ 63 / 2 ^ 52 - 1 in
+      let field : b % 2 ^ 63 / 2 ^ 52 ≡ suc k = omega only (low) in
+      finish-r r x y b back (same ∙ ap (λ n. of_bits binary64 (n / 2 ^ j * 2 ^ j)) iy-is
+        ∙ (dir-mid r directed b small k j field (omega only (low, high, jis)) (omega only (jis))).1 some)
+
+  pub dir-x-near : (y : Float) → b % 2 ^ 63 / 2 ^ 52 < 1023 → away r (leb (2 ^ 63) b) ≡ false
+      → y ≡ of_bits binary64 (cond (leb (2 ^ 63) b) (2 ^ 63) 0) → canonicalize y ≡ to_whole r binary64 x
+  dir-x-near y below a same = finish-r r x y b back (same ∙ small-near r directed b small below a)
+
+  pub dir-x-one : (y : Float) → b % 2 ^ 63 / 2 ^ 52 < 1023 → away r (leb (2 ^ 63) b) ≡ true → 0 < b % 2 ^ 63
+      → y ≡ of_bits binary64 (4607182418800017408 + cond (leb (2 ^ 63) b) (2 ^ 63) 0) → canonicalize y ≡ to_whole r binary64 x
+  dir-x-one y below a nz same = finish-r r x y b back (same ∙ small-one r directed b small below a nz)
+
+  pub dir-x-zero : (y : Float) → b % 2 ^ 63 / 2 ^ 52 < 1023 → away r (leb (2 ^ 63) b) ≡ true → b % 2 ^ 63 ≡ 0
+      → y ≡ x → canonicalize y ≡ to_whole r binary64 x
+  dir-x-zero y below a z same = finish-r r x y b back (same ∙ sym back ∙ small-zero r directed b small below a z)
+
+pub exact-floor-returns-then-field-ge1075 {𝓁} : exact-floor-returns-then-field-ge1075-goal {𝓁}
+exact-floor-returns-then-field-ge1075 known =
+  let b = known.to_bits-ix.result in
+  let x = known.args.x in
+  let back : of_bits binary64 b ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary64 x known.ranges.x.0) in
+  let field : known.field.result ≡ b % 2 ^ 63 / 2 ^ 52 = known.field.is ∙ field-is b in
+  dir-x-whole toward_negative tt b known.to_bits-ix.range x back (omega only (field, known.if-field-ge1075.is))
+
+pub exact-floor-returns-then-ix-eq0 {𝓁} : exact-floor-returns-then-ix-eq0-goal {𝓁}
+exact-floor-returns-then-ix-eq0 known =
+  let b = known.to_bits-ix.result in
+  let x = known.args.x in
+  let back : of_bits binary64 b ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary64 x known.ranges.x.0) in
+  let field : known.field.result ≡ b % 2 ^ 63 / 2 ^ 52 = known.field.is ∙ field-is b in
+  let i = known.field.result - 1023 in
+  let j = 52 - i in
+  let high : known.field.result < 1075 = known.if-field-ge1075.is in
+  let mask : known.m.result ≡ 2 ^ j - 1 = known.m.is ∙ mask-is i (omega only (high)) in
+  let none : b % 2 ^ j ≡ 0 = sym (bit_and-two-pow-sub-one j b) ∙ ap (bit_and b) (sym mask) ∙ known.if-ix-eq0.is in
+  dir-x-exact toward_negative tt b known.to_bits-ix.range x back j (omega only (field, known.if-field-ge1023.is))
+    (omega only (field, high)) (omega only (field)) none
+
+pub exact-floor-returns-then-field-ge1023 {𝓁} : exact-floor-returns-then-field-ge1023-goal {𝓁}
+exact-floor-returns-then-field-ge1023 known =
+  let b = known.to_bits-ix.result in
+  let x = known.args.x in
+  let back : of_bits binary64 b ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary64 x known.ranges.x.0) in
+  let field : known.field.result ≡ b % 2 ^ 63 / 2 ^ 52 = known.field.is ∙ field-is b in
+  let sgn : leb (2 ^ 63) b ≡ is_sign_negative x = sym (sign-of_bits binary64 b) ∙ ap is_sign_negative back in
+  let i = known.field.result - 1023 in
+  let j = 52 - i in
+  let high : known.field.result < 1075 = known.if-field-ge1075.is in
+  let mask : known.m.result ≡ 2 ^ j - 1 = known.m.is ∙ mask-is i (omega only (high)) in
+  let eqm : bit_and b known.m.result ≡ b % 2 ^ j = ap (bit_and b) mask ∙ bit_and-two-pow-sub-one j b in
+  let some : 0 < b % 2 ^ j = omega only (eqm, known.if-ix-eq0.is) in
+  let iy = known.if-is_sign_negative.iy in
+  let iy-is : iy ≡ b + cond (away toward_negative (leb (2 ^ 63) b)) (2 ^ j - 1) 0 =
+    elim known.if-is_sign_negative.branch [
+      | inl way ↦
+          let a : leb (2 ^ 63) b ≡ true = sgn ∙ sym known.is_sign_negative.ensures.value ∙ way.if-is_sign_negative.is in
+          way.iy-is ∙ way.iy.is ∙ ap (λ n. b + n) mask ∙ ap (λ c. b + cond (c) (2 ^ j - 1) 0) (sym a)
+      | inr way ↦
+          let a : leb (2 ^ 63) b ≡ false = sgn ∙ sym known.is_sign_negative.ensures.value ∙ way.if-is_sign_negative.is in
+          let tidy : b ≡ b + 0 = omega only in
+          way.iy-is ∙ tidy ∙ ap (λ c. b + cond (c) (2 ^ j - 1) 0) (sym a)
+    ] in
+  let cut : bit_and iy (2 ^ 64 - 1 - known.m.result) ≡ iy / 2 ^ j * 2 ^ j =
+    ap (λ n. bit_and iy (2 ^ 64 - 1 - n)) known.m.is ∙ ap (bit_and iy) (mask-pow i (omega only (high)))
+      ∙ bit_and-bit_not-two-pow-sub-one 64 j iy known.ranges-if-is_sign_negative.iy in
+  dir-x-cut toward_negative tt b known.to_bits-ix.range x back known.from_bits.result j iy
+    (omega only (field, known.if-field-ge1023.is)) (omega only (field, high)) (omega only (field)) some iy-is
+    (known.from_bits.ensures.value ∙ ap (of_bits binary64) cut)
+
+pub exact-floor-returns {𝓁} : exact-floor-returns-goal {𝓁}
+exact-floor-returns known =
+  let b = known.to_bits-ix.result in
+  let x = known.args.x in
+  let back : of_bits binary64 b ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary64 x known.ranges.x.0) in
+  let field : known.field.result ≡ b % 2 ^ 63 / 2 ^ 52 = known.field.is ∙ field-is b in
+  let sgn : leb (2 ^ 63) b ≡ is_sign_negative x = sym (sign-of_bits binary64 b) ∙ ap is_sign_negative back in
+  let below : b % 2 ^ 63 / 2 ^ 52 < 1023 = omega only (field, known.if-field-ge1023.is) in
+  let range = known.to_bits-ix.range in
+  elim known.if-not-is_sign_negative.branch [
+    | inl way ↦
+        let a : leb (2 ^ 63) b ≡ false = sgn ∙ sym known.is_sign_negative-2.ensures.value ∙ way.if-not-is_sign_negative.is in
+        dir-x-near toward_negative tt b range x back _ below (ap (λ c. c) a)
+          (way.value-is ∙ ap (λ c. of_bits binary64 (cond c (2 ^ 63) 0)) (sym a))
+    | inr way ↦
+        let a : leb (2 ^ 63) b ≡ true = sgn ∙ sym known.is_sign_negative-2.ensures.value ∙ way.if-not-is_sign_negative.is in
+        elim way.if-ix-ne0.branch [
+          | inl w2 ↦
+              let nz : 0 < b % 2 ^ 63 = omega only (w2.if-ix-ne0.is) in
+              dir-x-one toward_negative tt b range x back _ below (ap (λ c. c) a) nz
+                (way.value-is ∙ w2.value-is ∙ ap (λ c. of_bits binary64 (4607182418800017408 + cond c (2 ^ 63) 0)) (sym a))
+          | inr w2 ↦
+              let z : b % 2 ^ 63 ≡ 0 = omega only (w2.if-ix-ne0.is) in
+              dir-x-zero toward_negative tt b range x back _ below (ap (λ c. c) a) z (way.value-is ∙ w2.value-is)
+        ]
+  ]
+
+pub exact-ceil-returns-then-field-ge1075 {𝓁} : exact-ceil-returns-then-field-ge1075-goal {𝓁}
+exact-ceil-returns-then-field-ge1075 known =
+  let b = known.to_bits-ix.result in
+  let x = known.args.x in
+  let back : of_bits binary64 b ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary64 x known.ranges.x.0) in
+  let field : known.field.result ≡ b % 2 ^ 63 / 2 ^ 52 = known.field.is ∙ field-is b in
+  dir-x-whole toward_positive tt b known.to_bits-ix.range x back (omega only (field, known.if-field-ge1075.is))
+
+pub exact-ceil-returns-then-ix-eq0 {𝓁} : exact-ceil-returns-then-ix-eq0-goal {𝓁}
+exact-ceil-returns-then-ix-eq0 known =
+  let b = known.to_bits-ix.result in
+  let x = known.args.x in
+  let back : of_bits binary64 b ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary64 x known.ranges.x.0) in
+  let field : known.field.result ≡ b % 2 ^ 63 / 2 ^ 52 = known.field.is ∙ field-is b in
+  let i = known.field.result - 1023 in
+  let j = 52 - i in
+  let high : known.field.result < 1075 = known.if-field-ge1075.is in
+  let mask : known.m.result ≡ 2 ^ j - 1 = known.m.is ∙ mask-is i (omega only (high)) in
+  let none : b % 2 ^ j ≡ 0 = sym (bit_and-two-pow-sub-one j b) ∙ ap (bit_and b) (sym mask) ∙ known.if-ix-eq0.is in
+  dir-x-exact toward_positive tt b known.to_bits-ix.range x back j (omega only (field, known.if-field-ge1023.is))
+    (omega only (field, high)) (omega only (field)) none
+
+pub exact-ceil-returns-then-field-ge1023 {𝓁} : exact-ceil-returns-then-field-ge1023-goal {𝓁}
+exact-ceil-returns-then-field-ge1023 known =
+  let b = known.to_bits-ix.result in
+  let x = known.args.x in
+  let back : of_bits binary64 b ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary64 x known.ranges.x.0) in
+  let field : known.field.result ≡ b % 2 ^ 63 / 2 ^ 52 = known.field.is ∙ field-is b in
+  let sgn : leb (2 ^ 63) b ≡ is_sign_negative x = sym (sign-of_bits binary64 b) ∙ ap is_sign_negative back in
+  let i = known.field.result - 1023 in
+  let j = 52 - i in
+  let high : known.field.result < 1075 = known.if-field-ge1075.is in
+  let mask : known.m.result ≡ 2 ^ j - 1 = known.m.is ∙ mask-is i (omega only (high)) in
+  let eqm : bit_and b known.m.result ≡ b % 2 ^ j = ap (bit_and b) mask ∙ bit_and-two-pow-sub-one j b in
+  let some : 0 < b % 2 ^ j = omega only (eqm, known.if-ix-eq0.is) in
+  let iy = known.if-not-is_sign_negative.iy in
+  let iy-is : iy ≡ b + cond (away toward_positive (leb (2 ^ 63) b)) (2 ^ j - 1) 0 =
+    elim known.if-not-is_sign_negative.branch [
+      | inl way ↦
+          let a : leb (2 ^ 63) b ≡ false = sgn ∙ sym known.is_sign_negative.ensures.value ∙ way.if-not-is_sign_negative.is in
+          way.iy-is ∙ way.iy.is ∙ ap (λ n. b + n) mask ∙ ap (λ c. b + cond (not c) (2 ^ j - 1) 0) (sym a)
+      | inr way ↦
+          let a : leb (2 ^ 63) b ≡ true = sgn ∙ sym known.is_sign_negative.ensures.value ∙ way.if-not-is_sign_negative.is in
+          let tidy : b ≡ b + 0 = omega only in
+          way.iy-is ∙ tidy ∙ ap (λ c. b + cond (not c) (2 ^ j - 1) 0) (sym a)
+    ] in
+  let cut : bit_and iy (2 ^ 64 - 1 - known.m.result) ≡ iy / 2 ^ j * 2 ^ j =
+    ap (λ n. bit_and iy (2 ^ 64 - 1 - n)) known.m.is ∙ ap (bit_and iy) (mask-pow i (omega only (high)))
+      ∙ bit_and-bit_not-two-pow-sub-one 64 j iy known.ranges-if-not-is_sign_negative.iy in
+  dir-x-cut toward_positive tt b known.to_bits-ix.range x back known.from_bits.result j iy
+    (omega only (field, known.if-field-ge1023.is)) (omega only (field, high)) (omega only (field)) some iy-is
+    (known.from_bits.ensures.value ∙ ap (of_bits binary64) cut)
+
+pub exact-ceil-returns {𝓁} : exact-ceil-returns-goal {𝓁}
+exact-ceil-returns known =
+  let b = known.to_bits-ix.result in
+  let x = known.args.x in
+  let back : of_bits binary64 b ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary64 x known.ranges.x.0) in
+  let field : known.field.result ≡ b % 2 ^ 63 / 2 ^ 52 = known.field.is ∙ field-is b in
+  let sgn : leb (2 ^ 63) b ≡ is_sign_negative x = sym (sign-of_bits binary64 b) ∙ ap is_sign_negative back in
+  let below : b % 2 ^ 63 / 2 ^ 52 < 1023 = omega only (field, known.if-field-ge1023.is) in
+  let range = known.to_bits-ix.range in
+  elim known.if-is_sign_negative.branch [
+    | inl way ↦
+        let a : leb (2 ^ 63) b ≡ true = sgn ∙ sym known.is_sign_negative-2.ensures.value ∙ way.if-is_sign_negative.is in
+        dir-x-near toward_positive tt b range x back _ below (ap (λ c. not c) a)
+          (way.value-is ∙ ap (λ c. of_bits binary64 (cond c (2 ^ 63) 0)) (sym a))
+    | inr way ↦
+        let a : leb (2 ^ 63) b ≡ false = sgn ∙ sym known.is_sign_negative-2.ensures.value ∙ way.if-is_sign_negative.is in
+        elim way.if-ix-ne0.branch [
+          | inl w2 ↦
+              let nz : 0 < b % 2 ^ 63 = omega only (w2.if-ix-ne0.is) in
+              dir-x-one toward_positive tt b range x back _ below (ap (λ c. not c) a) nz
+                (way.value-is ∙ w2.value-is ∙ ap (λ c. of_bits binary64 (4607182418800017408 + cond c (2 ^ 63) 0)) (sym a))
+          | inr w2 ↦
+              let z : b % 2 ^ 63 ≡ 0 = omega only (w2.if-ix-ne0.is) in
+              dir-x-zero toward_positive tt b range x back _ below (ap (λ c. not c) a) z (way.value-is ∙ w2.value-is)
+        ]
+  ]

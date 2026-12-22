@@ -1,0 +1,21 @@
+-- Copyright 2026 The libm-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the functions give, in terms of Rattle's model of IEEE 754.
+
+from RattleGenerated.Prelude use Bool, cond, false, pos, ℕ, ◌||◌
+pub from RattleIeee.Float use Float, Format, binary32, binary64, fin, is_nan
+from RattleIeee.Arithmetic use sub
+from RattleIeee.Compare use le, lt
+
+-- C's fmin: the lesser of two floats, or the one that isn't a NaN. Of two that are equal, such as -0 and 0, the second.
+abbrev pub lesser : Float → Float → Float
+lesser x y = cond (is_nan x) y (cond (is_nan y) x (cond (lt x y) x y))
+
+-- C's fmax, the same way.
+abbrev pub greater : Float → Float → Float
+greater x y = cond (is_nan x) y (cond (is_nan y) x (cond (lt x y) y x))
+
+-- C's fdim: x - y, rounded once, if x is greater than y, and +0 if it isn't; a NaN if either is.
+abbrev pub difference : Format → Float → Float → Float
+difference f x y = cond (le x y) (fin false 0 (pos 0)) (sub f x y)

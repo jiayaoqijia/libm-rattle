@@ -1,0 +1,329 @@
+// Copyright 2026 The libm-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+//
+// Derived from the Rust crate `libm` 0.2.16 (MIT license), files `k_sinf.rs`, `k_cosf.rs`, `k_tanf.rs`,
+// `rem_pio2f.rs`, `sinf.rs`, `cosf.rs`, `tanf.rs`, `sincosf.rs`.
+// Their origin is the mathematics of FreeBSD (msun), by way of musl.
+// Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+// Copyright 2004 Sun Microsystems, Inc. All Rights Reserved.
+// Permission to use, copy, modify, and distribute this software is freely granted, provided that this notice is
+// preserved.
+
+//! sinf, cosf and tanf, as the crate's from FreeBSD: in f64, with the reduction by pi/2 in one f64.
+
+use core::num::MaybeNan;
+use core::num::casts::FloatCast;
+
+use crate::float::{c, cf, of_bits, outf};
+use crate::reduce_large::rem_pio2_large;
+
+type D = MaybeNan<f64>;
+type S = MaybeNan<f32>;
+
+#[total]
+fn narrow(x: D) -> S {
+    FloatCast::cast(x)
+}
+
+#[total]
+fn widen(x: S) -> D {
+    FloatCast::cast(x)
+}
+
+const S1: f64 = -0.166666666416265235595;
+const S2: f64 = 0.0083333293858894631756;
+const S3: f64 = -0.000198393348360966317347;
+const S4: f64 = 0.0000027183114939898219064;
+
+#[total]
+fn k_sinf(x: D) -> S {
+    let z = x * x;
+    let w = z * z;
+    let r = c(S3) + z * c(S4);
+    let s = z * x;
+    narrow((x + s * (c(S1) + z * c(S2))) + s * w * r)
+}
+
+const C0: f64 = -0.499999997251031003120;
+const C1: f64 = 0.0416666233237390631894;
+const C2: f64 = -0.00138867637746099294692;
+const C3: f64 = 0.0000243904487962774090654;
+
+#[total]
+fn k_cosf(x: D) -> S {
+    let z = x * x;
+    let w = z * z;
+    let r = c(C2) + z * c(C3);
+    narrow(((c(1.0) + z * c(C0)) + w * c(C1)) + (w * z) * r)
+}
+
+const T: [f64; 6] = [
+    0.333331395030791399758,
+    0.133392002712976742718,
+    0.0533812378445670393523,
+    0.0245283181166547278873,
+    0.00297435743359967304927,
+    0.00946564784943673166728,
+];
+
+#[total]
+fn k_tanf(x: D, odd: bool) -> S {
+    let z = x * x;
+    let mut r = c(T[4]) + z * c(T[5]);
+    let t = c(T[2]) + z * c(T[3]);
+    let w = z * z;
+    let s = z * x;
+    let u = c(T[0]) + z * c(T[1]);
+    r = (x + s * u) + (s * w) * (t + w * r);
+    narrow(if odd { c(-1.0) / r } else { r })
+}
+
+const TOINT: f64 = 6755399441055744.0;
+const INV_PIO2: f64 = 6.36619772367581382433e-01;
+const PIO2_1: f64 = 1.57079631090164184570e+00;
+const PIO2_1T: f64 = 1.58932547735281966916e-08;
+
+#[total]
+fn rem_pio2f(x: S) -> (i32, D) {
+    let x64 = widen(x);
+    let ix = x.to_bits() & 0x7fff_ffff;
+    if ix < 0x4dc9_0fdb {
+        let tmp = x64 * c(INV_PIO2) + c(TOINT);
+        let f_n = tmp - c(TOINT);
+        let n: i32 = FloatCast::cast(f_n);
+        return (n, x64 - f_n * c(PIO2_1) - f_n * c(PIO2_1T));
+    }
+    if ix >= 0x7f80_0000 {
+        return (0, x64 - x64);
+    }
+    let sign = (x.to_bits() >> 31) != 0;
+    let e0: i32 = ((ix >> 23).wrapping_sub(0x7f + 23)) as i32;
+    let mut tx: [D; 3] = [c(0.0); 3];
+    tx[0] = widen(MaybeNan::<f32>::new(f32::from_bits(ix.wrapping_sub(e0.wrapping_shl(23) as u32))));
+    let (n, y0, _y1) = rem_pio2_large(&tx, 1, e0, 0);
+    if sign {
+        return (n.wrapping_neg(), -y0);
+    }
+    (n, y0)
+}
+
+// k pi/2, for k from 1 to 4.
+#[total]
+fn pio2(k: u32) -> D {
+    if k == 1 {
+        of_bits(0x3ff9_21fb_5444_2d18)
+    } else if k == 2 {
+        of_bits(0x4009_21fb_5444_2d18)
+    } else if k == 3 {
+        of_bits(0x4012_d97c_7f33_21d2)
+    } else {
+        of_bits(0x4019_21fb_5444_2d18)
+    }
+}
+
+/// The sine.
+#[total]
+pub fn sinf(x: f32) -> f32 {
+    outf(sinf_of(cf(x)))
+}
+
+#[total]
+fn sinf_of(x: S) -> S {
+    let x64 = widen(x);
+    let mut ix = x.to_bits();
+    let sign = (ix >> 31) != 0;
+    ix &= 0x7fff_ffff;
+    if ix <= 0x3f49_0fda {
+        if ix < 0x3980_0000 {
+            return x;
+        }
+        return k_sinf(x64);
+    }
+    if ix <= 0x407b_53d1 {
+        if ix <= 0x4016_cbe3 {
+            if sign {
+                return -k_cosf(x64 + pio2(1));
+            } else {
+                return k_cosf(x64 - pio2(1));
+            }
+        }
+        return k_sinf(if sign { -(x64 + pio2(2)) } else { -(x64 - pio2(2)) });
+    }
+    if ix <= 0x40e2_31d5 {
+        if ix <= 0x40af_eddf {
+            if sign {
+                return k_cosf(x64 + pio2(3));
+            } else {
+                return -k_cosf(x64 - pio2(3));
+            }
+        }
+        return k_sinf(if sign { x64 + pio2(4) } else { x64 - pio2(4) });
+    }
+    if ix >= 0x7f80_0000 {
+        return x - x;
+    }
+    let (n, y) = rem_pio2f(x);
+    let m = n & 3;
+    if m == 0 {
+        k_sinf(y)
+    } else if m == 1 {
+        k_cosf(y)
+    } else if m == 2 {
+        k_sinf(-y)
+    } else {
+        -k_cosf(y)
+    }
+}
+
+/// The cosine.
+#[total]
+pub fn cosf(x: f32) -> f32 {
+    outf(cosf_of(cf(x)))
+}
+
+#[total]
+fn cosf_of(x: S) -> S {
+    let x64 = widen(x);
+    let mut ix = x.to_bits();
+    let sign = (ix >> 31) != 0;
+    ix &= 0x7fff_ffff;
+    if ix <= 0x3f49_0fda {
+        if ix < 0x3980_0000 {
+            return cf(1.0);
+        }
+        return k_cosf(x64);
+    }
+    if ix <= 0x407b_53d1 {
+        if ix > 0x4016_cbe3 {
+            return -k_cosf(if sign { x64 + pio2(2) } else { x64 - pio2(2) });
+        } else if sign {
+            return k_sinf(x64 + pio2(1));
+        } else {
+            return k_sinf(pio2(1) - x64);
+        }
+    }
+    if ix <= 0x40e2_31d5 {
+        if ix > 0x40af_eddf {
+            return k_cosf(if sign { x64 + pio2(4) } else { x64 - pio2(4) });
+        } else if sign {
+            return k_sinf(-x64 - pio2(3));
+        } else {
+            return k_sinf(x64 - pio2(3));
+        }
+    }
+    if ix >= 0x7f80_0000 {
+        return x - x;
+    }
+    let (n, y) = rem_pio2f(x);
+    let m = n & 3;
+    if m == 0 {
+        k_cosf(y)
+    } else if m == 1 {
+        k_sinf(-y)
+    } else if m == 2 {
+        -k_cosf(y)
+    } else {
+        k_sinf(y)
+    }
+}
+
+/// The tangent.
+#[total]
+pub fn tanf(x: f32) -> f32 {
+    outf(tanf_of(cf(x)))
+}
+
+#[total]
+fn tanf_of(x: S) -> S {
+    let x64 = widen(x);
+    let mut ix = x.to_bits();
+    let sign = (ix >> 31) != 0;
+    ix &= 0x7fff_ffff;
+    if ix <= 0x3f49_0fda {
+        if ix < 0x3980_0000 {
+            return x;
+        }
+        return k_tanf(x64, false);
+    }
+    if ix <= 0x407b_53d1 {
+        if ix <= 0x4016_cbe3 {
+            return k_tanf(if sign { x64 + pio2(1) } else { x64 - pio2(1) }, true);
+        } else {
+            return k_tanf(if sign { x64 + pio2(2) } else { x64 - pio2(2) }, false);
+        }
+    }
+    if ix <= 0x40e2_31d5 {
+        if ix <= 0x40af_eddf {
+            return k_tanf(if sign { x64 + pio2(3) } else { x64 - pio2(3) }, true);
+        } else {
+            return k_tanf(if sign { x64 + pio2(4) } else { x64 - pio2(4) }, false);
+        }
+    }
+    if ix >= 0x7f80_0000 {
+        return x - x;
+    }
+    let (n, y) = rem_pio2f(x);
+    k_tanf(y, n & 1 != 0)
+}
+
+/// The sine and the cosine.
+#[total]
+pub fn sincosf(x: f32) -> (f32, f32) {
+    let (s, k) = sincosf_of(cf(x));
+    (outf(s), outf(k))
+}
+
+#[total]
+fn sincosf_of(x: S) -> (S, S) {
+    let x64 = widen(x);
+    let mut ix = x.to_bits();
+    let sign = (ix >> 31) != 0;
+    ix &= 0x7fff_ffff;
+    if ix <= 0x3f49_0fda {
+        if ix < 0x3980_0000 {
+            return (x, cf(1.0));
+        }
+        return (k_sinf(x64), k_cosf(x64));
+    }
+    if ix <= 0x407b_53d1 {
+        if ix <= 0x4016_cbe3 {
+            if sign {
+                return (-k_cosf(x64 + pio2(1)), k_sinf(x64 + pio2(1)));
+            }
+            return (k_cosf(pio2(1) - x64), k_sinf(pio2(1) - x64));
+        }
+        if sign {
+            return (-k_sinf(x64 + pio2(2)), -k_cosf(x64 + pio2(2)));
+        }
+        return (-k_sinf(x64 - pio2(2)), -k_cosf(x64 - pio2(2)));
+    }
+    if ix <= 0x40e2_31d5 {
+        if ix <= 0x40af_eddf {
+            if sign {
+                return (k_cosf(x64 + pio2(3)), -k_sinf(x64 + pio2(3)));
+            }
+            return (-k_cosf(x64 - pio2(3)), k_sinf(x64 - pio2(3)));
+        }
+        if sign {
+            return (k_sinf(x64 + pio2(4)), k_cosf(x64 + pio2(4)));
+        }
+        return (k_sinf(x64 - pio2(4)), k_cosf(x64 - pio2(4)));
+    }
+    if ix >= 0x7f80_0000 {
+        let rv = x - x;
+        return (rv, rv);
+    }
+    let (n, y) = rem_pio2f(x);
+    let s = k_sinf(y);
+    let k = k_cosf(y);
+    let m = n & 3;
+    if m == 0 {
+        (s, k)
+    } else if m == 1 {
+        (k, -s)
+    } else if m == 2 {
+        (-s, -k)
+    } else {
+        (-k, s)
+    }
+}

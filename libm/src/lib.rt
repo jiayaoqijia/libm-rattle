@@ -1,0 +1,45 @@
+// Copyright 2026 The libm-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The math functions of musl, as the Rust crate `libm` has them, for programs without `std`.
+
+#![targets("x86_64-linux")]
+
+mod exact;
+mod exp;
+mod exp2;
+mod float;
+mod hyperbolic;
+mod inverse;
+mod roots;
+mod log;
+mod logs;
+mod parts;
+mod pow;
+mod powf;
+mod reduce_large;
+mod remainders;
+mod rounding;
+mod scale;
+mod trig;
+mod trigf;
+
+pub use exact::{
+    copysign, copysignf, fabs, fabsf, fdim, fdimf, fmax, fmaxf, fmin, fminf, sqrt, sqrtf, trunc, floor, ceil,
+    truncf, floorf, ceilf,
+};
+pub use exp::{exp, expf};
+pub use exp2::{exp2, exp2f};
+pub use hyperbolic::{cosh, coshf, expm1, expm1f, sinh, sinhf, tanh, tanhf};
+pub use inverse::{acos, acosf, asin, asinf, atan, atan2, atan2f, atanf};
+pub use roots::{cbrt, cbrtf, hypot, hypotf};
+pub use log::{log, logf};
+pub use logs::{log10, log10f, log1p, log1pf, log2, log2f};
+pub use parts::{frexp, frexpf, ilogb, ilogbf, modf, modff, nextafter, nextafterf};
+pub use pow::pow;
+pub use powf::powf;
+pub use remainders::{fmod, fmodf, remainder, remainderf, remquo, remquof};
+pub use rounding::{rint, rintf, round, roundeven, roundevenf, roundf};
+pub use scale::{ldexp, ldexpf, scalbn, scalbnf};
+pub use trig::{cos, sin, sincos, tan};
+pub use trigf::{cosf, sincosf, sinf, tanf};

@@ -1,0 +1,240 @@
+// Copyright 2026 The libm-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The functions whose result is exact, or rounded once: by the bits of the float, as musl does it.
+
+ghost { from RattleIeee.Float use binary32, binary64, canonicalize, is_sign_negative, with_sign };
+ghost { from RattleIeee.Arithmetic use sqrt as ieee_sqrt, to_whole, toward_negative, toward_positive, toward_zero };
+
+use core::num::MaybeNan;
+
+/// The float without its sign.
+pub fn fabs(x: f64) -> f64
+    ensures { result ≡ with_sign false x }
+{
+    f64::from_bits(x.to_bits() & 0x7fff_ffff_ffff_ffff)
+}
+
+pub fn fabsf(x: f32) -> f32
+    ensures { result ≡ with_sign false x }
+{
+    f32::from_bits(x.to_bits() & 0x7fff_ffff)
+}
+
+/// x with the sign of y.
+pub fn copysign(x: f64, y: f64) -> f64
+    ensures { result ≡ with_sign (is_sign_negative y) x }
+{
+    let mut ux = x.to_bits();
+    let uy = y.to_bits();
+    ux &= 0x7fff_ffff_ffff_ffff;
+    ux |= uy & 0x8000_0000_0000_0000;
+    f64::from_bits(ux)
+}
+
+pub fn copysignf(x: f32, y: f32) -> f32
+    ensures { result ≡ with_sign (is_sign_negative y) x }
+{
+    let mut ux = x.to_bits();
+    let uy = y.to_bits();
+    ux &= 0x7fff_ffff;
+    ux |= uy & 0x8000_0000;
+    f32::from_bits(ux)
+}
+
+/// The square root, rounded once. On x86-64 the crate uses the processor's instruction, and so does this.
+pub fn sqrt(x: f64) -> f64
+    ensures { canonicalize result ≡ ieee_sqrt binary64 x }
+{
+    f64::from_bits(MaybeNan::new(x).sqrt().to_bits())
+}
+
+pub fn sqrtf(x: f32) -> f32
+    ensures { canonicalize result ≡ ieee_sqrt binary32 x }
+{
+    f32::from_bits(MaybeNan::<f32>::new(x).sqrt().to_bits())
+}
+
+/// The lesser of two floats, or the one that isn't a NaN.
+pub fn fmin(x: f64, y: f64) -> f64
+    ensures { canonicalize result ≡ canonicalize (specs.lesser x y) }
+{
+    let res = if y.is_nan() || x < y { x } else { y };
+    f64::from_bits((MaybeNan::new(res) * 1.0).to_bits())
+}
+
+pub fn fminf(x: f32, y: f32) -> f32
+    ensures { canonicalize result ≡ canonicalize (specs.lesser x y) }
+{
+    let res = if y.is_nan() || x < y { x } else { y };
+    f32::from_bits((MaybeNan::<f32>::new(res) * 1.0).to_bits())
+}
+
+/// The greater of two floats, or the one that isn't a NaN.
+pub fn fmax(x: f64, y: f64) -> f64
+    ensures { canonicalize result ≡ canonicalize (specs.greater x y) }
+{
+    let res = if x.is_nan() || x < y { y } else { x };
+    f64::from_bits((MaybeNan::new(res) * 1.0).to_bits())
+}
+
+pub fn fmaxf(x: f32, y: f32) -> f32
+    ensures { canonicalize result ≡ canonicalize (specs.greater x y) }
+{
+    let res = if x.is_nan() || x < y { y } else { x };
+    f32::from_bits((MaybeNan::<f32>::new(res) * 1.0).to_bits())
+}
+
+/// x - y if x is greater, and otherwise zero.
+pub fn fdim(x: f64, y: f64) -> f64
+    ensures { canonicalize result ≡ specs.difference binary64 x y }
+{
+    if x <= y { 0.0 } else { f64::from_bits((MaybeNan::new(x) - MaybeNan::new(y)).to_bits()) }
+}
+
+pub fn fdimf(x: f32, y: f32) -> f32
+    ensures { canonicalize result ≡ specs.difference binary32 x y }
+{
+    if x <= y { 0.0 } else { f32::from_bits((MaybeNan::<f32>::new(x) - MaybeNan::<f32>::new(y)).to_bits()) }
+}
+
+/// The whole part, toward zero. The bits below the point are cleared.
+pub fn trunc(x: f64) -> f64
+    ensures { canonicalize result ≡ to_whole toward_zero binary64 x }
+{
+    let ix = x.to_bits();
+    let field = (ix >> 52) & 0x7ff;
+    if field >= 1075 {
+        return x;
+    }
+    if field < 1023 {
+        return f64::from_bits(ix & 0x8000_0000_0000_0000);
+    }
+    let m = 0x000f_ffff_ffff_ffff >> (field - 1023);
+    if ix & m == 0 {
+        return x;
+    }
+    f64::from_bits(ix & !m)
+}
+
+/// The whole part, toward minus infinity. Away from zero, the cleared bits round up first.
+pub fn floor(x: f64) -> f64
+    ensures { canonicalize result ≡ to_whole toward_negative binary64 x }
+{
+    let ix = x.to_bits();
+    let field = (ix >> 52) & 0x7ff;
+    if field >= 1075 {
+        return x;
+    }
+    if field >= 1023 {
+        let m = 0x000f_ffff_ffff_ffff >> (field - 1023);
+        if ix & m == 0 {
+            return x;
+        }
+        let iy = if x.is_sign_negative() { ix + m } else { ix };
+        return f64::from_bits(iy & !m);
+    }
+    if !x.is_sign_negative() {
+        0.0
+    } else if ix << 1 != 0 {
+        -1.0
+    } else {
+        x
+    }
+}
+
+/// The whole part, toward plus infinity. Away from zero, the cleared bits round up first.
+pub fn ceil(x: f64) -> f64
+    ensures { canonicalize result ≡ to_whole toward_positive binary64 x }
+{
+    let ix = x.to_bits();
+    let field = (ix >> 52) & 0x7ff;
+    if field >= 1075 {
+        return x;
+    }
+    if field >= 1023 {
+        let m = 0x000f_ffff_ffff_ffff >> (field - 1023);
+        if ix & m == 0 {
+            return x;
+        }
+        let iy = if !x.is_sign_negative() { ix + m } else { ix };
+        return f64::from_bits(iy & !m);
+    }
+    if x.is_sign_negative() {
+        -0.0
+    } else if ix << 1 != 0 {
+        1.0
+    } else {
+        x
+    }
+}
+/// The whole part, toward zero. The bits below the point are cleared.
+pub fn truncf(x: f32) -> f32
+    ensures { canonicalize result ≡ to_whole toward_zero binary32 x }
+{
+    let ix = x.to_bits();
+    let field = (ix >> 23) & 0xff;
+    if field >= 150 {
+        return x;
+    }
+    if field < 127 {
+        return f32::from_bits(ix & 0x8000_0000);
+    }
+    let m = 0x007f_ffff >> (field - 127);
+    if ix & m == 0 {
+        return x;
+    }
+    f32::from_bits(ix & !m)
+}
+
+/// The whole part, toward minus infinity. Away from zero, the cleared bits round up first.
+pub fn floorf(x: f32) -> f32
+    ensures { canonicalize result ≡ to_whole toward_negative binary32 x }
+{
+    let ix = x.to_bits();
+    let field = (ix >> 23) & 0xff;
+    if field >= 150 {
+        return x;
+    }
+    if field >= 127 {
+        let m = 0x007f_ffff >> (field - 127);
+        if ix & m == 0 {
+            return x;
+        }
+        let iy = if x.is_sign_negative() { ix + m } else { ix };
+        return f32::from_bits(iy & !m);
+    }
+    if !x.is_sign_negative() {
+        0.0
+    } else if ix << 1 != 0 {
+        -1.0
+    } else {
+        x
+    }
+}
+
+/// The whole part, toward plus infinity. Away from zero, the cleared bits round up first.
+pub fn ceilf(x: f32) -> f32
+    ensures { canonicalize result ≡ to_whole toward_positive binary32 x }
+{
+    let ix = x.to_bits();
+    let field = (ix >> 23) & 0xff;
+    if field >= 150 {
+        return x;
+    }
+    if field >= 127 {
+        let m = 0x007f_ffff >> (field - 127);
+        if ix & m == 0 {
+            return x;
+        }
+        let iy = if !x.is_sign_negative() { ix + m } else { ix };
+        return f32::from_bits(iy & !m);
+    }
+    if x.is_sign_negative() {
+        -0.0
+    } else if ix << 1 != 0 {
+        1.0
+    } else {
+        x
+    }
+}

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="libm-rattle: a curve that rises in steps, the floor of a line, between floor brackets, above a check mark">
+  <rect width="128" height="128" rx="28" fill="#16213a"/>
+  <g fill="none" stroke="#4f6fa8" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M18 28 V80 H28"/>
+    <path d="M110 28 V80 H100"/>
+  </g>
+  <path d="M30 70 L98 34" fill="none" stroke="#4f6fa8" stroke-width="3" stroke-linecap="round" stroke-dasharray="2 6"/>
+  <path d="M34 70 H51 V61 H68 V52 H85 V43 H96" fill="none" stroke="#7fa7ff" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M50 98 L60 108 L79 87" fill="none" stroke="#5fe3a1" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

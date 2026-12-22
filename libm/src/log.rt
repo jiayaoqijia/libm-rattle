@@ -1,0 +1,127 @@
+// Copyright 2026 The libm-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+//
+// Derived from the Rust crate `libm` 0.2.16 (MIT license), files `log.rs`, `logf.rs`.
+// Their origin is the mathematics of FreeBSD (msun), by way of musl.
+// Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+// Permission to use, copy, modify, and distribute this software is freely granted, provided that this notice is
+// preserved.
+
+//! ln x, as the crate's `log` and `logf` from musl: x = 2^k (1 + f), and a series in s = f / (2 + f).
+
+use core::num::MaybeNan;
+use core::num::casts::FloatCast;
+
+use crate::float::{c, cf, of_bits, of_bitsf, out, outf};
+
+const LN2_HI: f64 = 6.93147180369123816490e-01;
+const LN2_LO: f64 = 1.90821492927058770002e-10;
+const LG1: f64 = 6.666666666666735130e-01;
+const LG2: f64 = 3.999999999940941908e-01;
+const LG3: f64 = 2.857142874366239149e-01;
+const LG4: f64 = 2.222219843214978396e-01;
+const LG5: f64 = 1.818357216161805012e-01;
+const LG6: f64 = 1.531383769920937332e-01;
+const LG7: f64 = 1.479819860511658591e-01;
+
+/// The natural logarithm.
+#[total]
+pub fn log(x: f64) -> f64 {
+    out(log_of(MaybeNan::new(x)))
+}
+
+#[total]
+pub(crate) fn log_of(x0: MaybeNan<f64>) -> MaybeNan<f64> {
+    let mut x = x0;
+    let x1p54 = of_bits(0x4350_0000_0000_0000);
+    let mut ui = x.to_bits();
+    let mut hx: u32 = (ui >> 32) as u32;
+    let mut k: i32 = 0;
+
+    if hx < 0x0010_0000 || (hx >> 31) != 0 {
+        if ui << 1 == 0 {
+            return c(-1.0) / (x * x);
+        }
+        if hx >> 31 != 0 {
+            return (x - x) / c(0.0);
+        }
+        k -= 54;
+        x = x * x1p54;
+        ui = x.to_bits();
+        hx = (ui >> 32) as u32;
+    } else if hx >= 0x7ff0_0000 {
+        return x;
+    } else if hx == 0x3ff0_0000 && ui << 32 == 0 {
+        return c(0.0);
+    }
+
+    hx = hx.wrapping_add(0x3ff0_0000 - 0x3fe6_a09e);
+    k = k.wrapping_add(((hx >> 20) as i32).wrapping_sub(0x3ff));
+    hx = (hx & 0x000f_ffff) + 0x3fe6_a09e;
+    ui = ((hx as u64) << 32) | (ui & 0xffff_ffff);
+    x = of_bits(ui);
+
+    let f = x - c(1.0);
+    let hfsq = c(0.5) * f * f;
+    let s = f / (c(2.0) + f);
+    let z = s * s;
+    let w = z * z;
+    let t1 = w * (c(LG2) + w * (c(LG4) + w * c(LG6)));
+    let t2 = z * (c(LG1) + w * (c(LG3) + w * (c(LG5) + w * c(LG7))));
+    let r = t2 + t1;
+    let dk: MaybeNan<f64> = FloatCast::cast(k);
+    s * (hfsq + r) + dk * c(LN2_LO) - hfsq + f + dk * c(LN2_HI)
+}
+
+const LN2_HI_F: f32 = 6.9313812256e-01;
+const LN2_LO_F: f32 = 9.0580006145e-06;
+const LG1_F: f32 = 0.66666662693;
+const LG2_F: f32 = 0.40000972152;
+const LG3_F: f32 = 0.28498786688;
+const LG4_F: f32 = 0.24279078841;
+
+/// The natural logarithm.
+#[total]
+pub fn logf(x: f32) -> f32 {
+    outf(logf_of(cf(x)))
+}
+
+#[total]
+pub(crate) fn logf_of(x0: MaybeNan<f32>) -> MaybeNan<f32> {
+    let mut x = x0;
+    let x1p25 = of_bitsf(0x4c00_0000);
+    let mut ix = x.to_bits();
+    let mut k: i32 = 0;
+
+    if ix < 0x0080_0000 || (ix >> 31) != 0 {
+        if ix << 1 == 0 {
+            return cf(-1.0) / (x * x);
+        }
+        if (ix >> 31) != 0 {
+            return (x - x) / cf(0.0);
+        }
+        k -= 25;
+        x = x * x1p25;
+        ix = x.to_bits();
+    } else if ix >= 0x7f80_0000 {
+        return x;
+    } else if ix == 0x3f80_0000 {
+        return cf(0.0);
+    }
+
+    ix = ix.wrapping_add(0x3f80_0000 - 0x3f35_04f3);
+    k = k.wrapping_add(((ix >> 23) as i32).wrapping_sub(0x7f));
+    ix = (ix & 0x007f_ffff) + 0x3f35_04f3;
+    x = of_bitsf(ix);
+
+    let f = x - cf(1.0);
+    let s = f / (cf(2.0) + f);
+    let z = s * s;
+    let w = z * z;
+    let t1 = w * (cf(LG2_F) + w * cf(LG4_F));
+    let t2 = z * (cf(LG1_F) + w * cf(LG3_F));
+    let r = t2 + t1;
+    let hfsq = cf(0.5) * f * f;
+    let dk: MaybeNan<f32> = FloatCast::cast(k);
+    s * (hfsq + r) + dk * cf(LN2_LO_F) - hfsq + f + dk * cf(LN2_HI_F)
+}

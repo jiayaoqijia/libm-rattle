@@ -1,0 +1,15 @@
+{
+  "name": "libm-rattle",
+  "owner": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "description": "Use libm-rattle, the math functions of the Rust crate libm for Rattle: exp, log, pow, sin, cos, tan and 78 more for f64 and f32, the crate's code operation by operation. fabs, copysign, sqrt, fmin, fmax, fdim, trunc, floor and ceil are proved to give the exact IEEE result; the others are tested only.",
+  "plugins": [
+    {
+      "name": "libm-rattle",
+      "source": "./",
+      "description": "Use libm-rattle, the math functions of the Rust crate libm for Rattle: exp, log, pow, sin, cos, tan and 78 more for f64 and f32, the crate's code operation by operation. fabs, copysign, sqrt, fmin, fmax, fdim, trunc, floor and ceil are proved to give the exact IEEE result; the others are tested only."
+    }
+  ]
+}

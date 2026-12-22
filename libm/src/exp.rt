@@ -1,0 +1,147 @@
+// Copyright 2026 The libm-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+//
+// Derived from the Rust crate `libm` 0.2.16 (MIT license), files `exp.rs`, `expf.rs`.
+// Their origin is the mathematics of FreeBSD (msun), by way of musl.
+// Copyright (C) 2004 by Sun Microsystems, Inc. All rights reserved.
+// Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+// Permission to use, copy, modify, and distribute this software is freely granted, provided that this notice is
+// preserved.
+
+//! e^x, as the crate's `exp` and `expf` from musl: x = k ln2 + r, a rational approximation of e^r, and 2^k.
+
+use core::num::MaybeNan;
+use core::num::casts::FloatCast;
+
+use crate::float::{c, cf, of_bits, of_bitsf, out, outf};
+use crate::scale::{scale, scalef};
+
+const HALF: [f64; 2] = [0.5, -0.5];
+const LN2HI: f64 = 6.93147180369123816490e-01;
+const LN2LO: f64 = 1.90821492927058770002e-10;
+const INVLN2: f64 = 1.44269504088896338700e+00;
+const P1: f64 = 1.66666666666666019037e-01;
+const P2: f64 = -2.77777777770155933842e-03;
+const P3: f64 = 6.61375632143793436117e-05;
+const P4: f64 = -1.65339022054652515390e-06;
+const P5: f64 = 4.13813679705723846039e-08;
+
+/// e^x.
+#[total]
+pub fn exp(x: f64) -> f64 {
+    out(exp_of(MaybeNan::new(x)))
+}
+
+#[total]
+pub(crate) fn exp_of(x0: MaybeNan<f64>) -> MaybeNan<f64> {
+    let mut x = x0;
+    let x1p1023 = of_bits(0x7fe0_0000_0000_0000);
+    let mut hx: u32 = (x.to_bits() >> 32) as u32;
+    let sign: i32 = (hx >> 31) as i32;
+    hx &= 0x7fff_ffff;
+
+    if hx >= 0x4086_232b {
+        if x.is_nan() {
+            return x;
+        }
+        if x > c(709.782712893383973096) {
+            x = x * x1p1023;
+            return x;
+        }
+        if x < c(-708.39641853226410622) {
+            if x < c(-745.13321910194110842) {
+                return c(0.0);
+            }
+        }
+    }
+
+    let k: i32;
+    let hi: MaybeNan<f64>;
+    let lo: MaybeNan<f64>;
+    if hx > 0x3fd6_2e42 {
+        if hx >= 0x3ff0_a2b2 {
+            k = FloatCast::cast(c(INVLN2) * x + c(HALF[sign as usize]));
+        } else {
+            k = 1 - sign - sign;
+        }
+        let kf: MaybeNan<f64> = FloatCast::cast(k);
+        hi = x - kf * c(LN2HI);
+        lo = kf * c(LN2LO);
+        x = hi - lo;
+    } else if hx > 0x3e30_0000 {
+        k = 0;
+        hi = x;
+        lo = c(0.0);
+    } else {
+        return c(1.0) + x;
+    }
+
+    let xx = x * x;
+    let cc = x - xx * (c(P1) + xx * (c(P2) + xx * (c(P3) + xx * (c(P4) + xx * c(P5)))));
+    let y = c(1.0) + (x * cc / (c(2.0) - cc) - lo + hi);
+    if k == 0 { y } else { scale(y, k) }
+}
+
+const HALF_F: [f32; 2] = [0.5, -0.5];
+const LN2_HI_F: f32 = 6.9314575195e-01;
+const LN2_LO_F: f32 = 1.4286067653e-06;
+const INV_LN2_F: f32 = 1.4426950216e+00;
+const P1_F: f32 = 1.6666625440e-1;
+const P2_F: f32 = -2.7667332906e-3;
+
+/// e^x.
+#[total]
+pub fn expf(x: f32) -> f32 {
+    outf(expf_of(cf(x)))
+}
+
+#[total]
+pub(crate) fn expf_of(x0: MaybeNan<f32>) -> MaybeNan<f32> {
+    let mut x = x0;
+    let x1p127 = of_bitsf(0x7f00_0000);
+    let mut hx = x.to_bits();
+    let sign: i32 = (hx >> 31) as i32;
+    let signb: bool = sign != 0;
+    hx &= 0x7fff_ffff;
+
+    if hx >= 0x42ae_ac50 {
+        if hx > 0x7f80_0000 {
+            return x;
+        }
+        if hx >= 0x42b1_7218 && !signb {
+            x = x * x1p127;
+            return x;
+        }
+        if signb {
+            if hx >= 0x42cf_f1b5 {
+                return cf(0.0);
+            }
+        }
+    }
+
+    let k: i32;
+    let hi: MaybeNan<f32>;
+    let lo: MaybeNan<f32>;
+    if hx > 0x3eb1_7218 {
+        if hx > 0x3f85_1592 {
+            k = FloatCast::cast(cf(INV_LN2_F) * x + cf(HALF_F[sign as usize]));
+        } else {
+            k = 1 - sign - sign;
+        }
+        let kf: MaybeNan<f32> = FloatCast::cast(k);
+        hi = x - kf * cf(LN2_HI_F);
+        lo = kf * cf(LN2_LO_F);
+        x = hi - lo;
+    } else if hx > 0x3900_0000 {
+        k = 0;
+        hi = x;
+        lo = cf(0.0);
+    } else {
+        return cf(1.0) + x;
+    }
+
+    let xx = x * x;
+    let cc = x - xx * (cf(P1_F) + xx * cf(P2_F));
+    let y = cf(1.0) + (x * cc / (cf(2.0) - cc) - lo + hi);
+    if k == 0 { y } else { scalef(y, k) }
+}

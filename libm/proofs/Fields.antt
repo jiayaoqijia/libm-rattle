@@ -1,0 +1,105 @@
+-- Copyright 2026 The libm-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- A float's pattern of bits, with its sign put in or taken out.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use Bool, cond, false, true, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≡◌, ◌≤◌
+from RattleIeee.Bits use hid, of_bits, of_fields, ones, to_bits, top
+from RattleIeee.Float use Float, Format, binary32, binary64, fin, inf, is_sign_negative, low, nan, prec, with_sign
+from RattleIeee.Round use odd
+from native.Bool use eqb, leb
+from Prim.Native.Nat use bit_and, bit_or
+from native.Bits use bit_and-two-pow, bit_and-two-pow-sub-one, bit_and-zero, bit_or-eq-add, bit_or-zero, test_bit,
+    test_bit-mod-two-pow, test_bit_def
+from native.Nat use div-eq_of_lt, mod-eq_of_lt, mod-lt, pow-suc
+from RattleSep.Proofs.Ieee.Bits use of_bits-to_bits
+from RattleSep.Proofs.Ieee.Class use fits
+from RattleTriples.Tests use T
+from std.Path use ap, refl, sym, ◌∙◌
+
+pub with_sign-odd : (t : Bool) (d : ℕ) (s : Bool) (q k l : ℕ) → with_sign t (odd d s q k l) ≡ odd d t q k l
+with_sign-odd t d s zero k l = refl
+with_sign-odd t d s (suc q) k l = refl
+
+pub sign-odd : (d : ℕ) (s : Bool) (q k l : ℕ) → is_sign_negative (odd d s q k l) ≡ s
+sign-odd d s zero k l = refl
+sign-odd d s (suc q) k l = refl
+
+pub with_sign-of_fields : (f : Format) (t s : Bool) (x u : ℕ) → with_sign t (of_fields f s x u) ≡ of_fields f t x u
+with_sign-of_fields f t s zero u = with_sign-odd t (prec f) s u 0 (low f)
+with_sign-of_fields f t s (suc x) u = grind_qf (with_sign-odd t (prec f) s (hid f + u) x (low f))
+
+pub sign-of_fields : (f : Format) (s : Bool) (x u : ℕ) → is_sign_negative (of_fields f s x u) ≡ s
+sign-of_fields f s zero u = sign-odd (prec f) s u 0 (low f)
+sign-of_fields f s (suc x) u = grind_qf (sign-odd (prec f) s (hid f + u) x (low f))
+
+-- A pattern below the sign's weight, with the sign's bit added or not.
+pub of_bits-signed : (f : Format) (c : Bool) (r : ℕ) → r < top f
+    → of_bits f (r + cond c (top f) 0) ≡ of_fields f c (r / hid f) (r % hid f)
+of_bits-signed binary64 true r low = grind_qf
+of_bits-signed binary64 false r low = grind_qf
+of_bits-signed binary32 true r low = grind_qf
+of_bits-signed binary32 false r low = grind_qf
+
+-- The sign of a pattern is its top bit.
+pub sign-of_bits : (f : Format) (b : ℕ) → is_sign_negative (of_bits f b) ≡ leb (top f) b
+sign-of_bits f b = sign-of_fields f (leb (top f) b) (b % top f / hid f) (b % hid f)
+
+-- The fields of a pattern are those of the pattern without its sign.
+pub of_bits-fields : (f : Format) (b : ℕ) → of_bits f b ≡ of_fields f (leb (top f) b) (b % top f / hid f) (b % hid f)
+of_bits-fields f b = refl
+
+pub hid-mod : (f : Format) (b : ℕ) → b % top f % hid f ≡ b % hid f
+hid-mod binary64 b = omega
+hid-mod binary32 b = omega
+
+pub top-pos : (f : Format) → 0 < top f
+top-pos binary64 = omega
+top-pos binary32 = omega
+
+-- A pattern below the sign's weight is a positive float.
+pub of_bits-unsigned : (f : Format) (r : ℕ) → r < top f → of_bits f r ≡ of_fields f false (r / hid f) (r % hid f)
+of_bits-unsigned binary64 r low = grind_qf
+of_bits-unsigned binary32 r low = grind_qf
+
+mod _ (f : Format) (x : Float) (held : T (fits f x)) where
+  -- The pattern of a float without its top bit is the float without its sign.
+  pub abs-bits : of_bits f (to_bits f x % top f) ≡ with_sign false x
+  abs-bits =
+      let b = to_bits f x in
+      let back : of_bits f b ≡ x = of_bits-to_bits f x held in
+      let low : b % top f < top f = mod-lt b (top-pos f) in
+      of_bits-unsigned f (b % top f) low
+        ∙ ap (λ u. of_fields f false (b % top f / hid f) u) (hid-mod f b)
+        ∙ sym (with_sign-of_fields f false (leb (top f) b) (b % top f / hid f) (b % hid f))
+        ∙ ap (with_sign false) back
+
+  -- With the top bit of another pattern, it is the float with that pattern's sign.
+  pub copy-bits : (c : ℕ) → of_bits f (to_bits f x % top f + cond (leb (top f) c) (top f) 0)
+      ≡ with_sign (is_sign_negative (of_bits f c)) x
+  copy-bits c =
+      let b = to_bits f x in
+      let back : of_bits f b ≡ x = of_bits-to_bits f x held in
+      let low : b % top f < top f = mod-lt b (top-pos f) in
+      of_bits-signed f (leb (top f) c) (b % top f) low
+        ∙ ap (λ u. of_fields f (leb (top f) c) (b % top f / hid f) u) (hid-mod f b)
+        ∙ sym (with_sign-of_fields f (leb (top f) c) (leb (top f) b) (b % top f / hid f) (b % hid f))
+        ∙ ap (λ s. with_sign s (of_bits f b)) (sym (sign-of_bits f c))
+        ∙ ap (with_sign (is_sign_negative (of_bits f c))) back
+
+-- The masks of fabs and copysign.
+pub low-mask : (k b : ℕ) → bit_and b (2 ^ k - 1) ≡ b % 2 ^ k
+low-mask k b = bit_and-two-pow-sub-one k b
+
+pub top-bit : (k b : ℕ) → b < 2 ^ suc k → test_bit b k ≡ leb (2 ^ k) b
+top-bit k b small = grind (test_bit_def, pow-suc)
+
+or-cases : (k a : ℕ) → a < 2 ^ k → (t : Bool) → bit_or a (cond t (2 ^ k) 0) ≡ a + cond t (2 ^ k) 0
+or-cases k a small true =
+    let none : test_bit a k ≡ false = rw (test_bit_def a k, div-eq_of_lt small) refl in
+    bit_or-eq-add a (2 ^ k) (bit_and-two-pow k a ∙ rw none refl)
+or-cases k a small false = bit_or-zero a ∙ omega
+
+pub sign-or : (k a b : ℕ) → a < 2 ^ k → bit_or a (bit_and b (2 ^ k)) ≡ a + cond (test_bit b k) (2 ^ k) 0
+sign-or k a b small = rw (bit_and-two-pow k b) (or-cases k a small (test_bit b k))

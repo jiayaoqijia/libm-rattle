@@ -1,0 +1,17 @@
+-- Copyright 2026 The libm-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Fields
+pub mod Order
+pub mod Value
+pub mod Whole64
+pub mod Whole32
+pub mod Exact
+pub mod Exact32
+
+from Rattle.core.specs.Lemmas.Auto use auto
+
+pub ruleset default_tactic = (auto)

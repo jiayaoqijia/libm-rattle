@@ -1,0 +1,507 @@
+-- Copyright 2026 The libm-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The whole part of an f64, by its bits: below the point, the pattern's last j bits are cleared.
+
+from Prim.Native.Nat use bit_and, suc, zero
+from RattleGenerated.Prelude use Bool, cond, false, true, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≡◌, ◌≤◌
+from Rattle.libm.crate.proofs.Fields use hid-mod, low-mask, of_bits-fields, of_bits-signed
+from Rattle.libm.crate.proofs.Value use
+    Directed, away, canon-fin, exact-of-value, far-of-value, near-of-value, rescale, trunc-of-value, unique
+from RattleIeee.Arithmetic use
+    Rounding, ties_away, ties_even, to_whole, toward_negative, toward_positive, toward_zero
+from RattleIeee.Bits use of_bits, of_fields, quiet
+from RattleIeee.Float use Float, binary64, canonicalize, fin, inf, nan
+from RattleGenerated.Prelude use inl, inr, pos, ◌⊎◌
+from RattleIeee.Round use odd, round
+from RattleSep.Proofs.Ieee.Bits use of_bits-fits
+from RattleSep.Proofs.Ieee.Exact use HasValue, odd_sign, round_exact, round_whole
+from RattleSep.Proofs.Ieee.Fits use round-fits
+from RattleSep.Proofs.Ieee.Nan use Canonical, to_whole_canonical
+from native.Bits use bit_not, bit_not_of_lt, two-pow-pos
+from native.Bool use eqb, eqb-eq-false_iff, leb
+from native.Nat use
+    add-mul, add-mul-div_left, add-mul-mod_self_left, add_comm, mul-div_left, zero-add, div-add-mod, div-eq_of_lt, div-eq_of_lt-le, div-le_self, mod-add-div, mod-le,
+    mod-lt, mul-add, mul-div-mul_right, mul-le-mul, mul-le-mul_left, mul-le-mul_right, lt_of_mul-lt-mul_right, pow-suc, suc-mul, mul-lt-mul_of_pos_right, mul-one, mul-sub, mul_assoc, mul_comm, one-mul,
+    pow-add, pow-le-pow_right
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+-- The field of the exponent, as the code reads it.
+pub field-is : (b : ℕ) → bit_and (b / 2 ^ 52) 2047 ≡ b % 2 ^ 63 / 2 ^ 52
+field-is b = low-mask 11 (b / 2 ^ 52) ∙ omega
+
+-- Below the point, from the first bit of the fraction: 2 ^ 52 - 1 shifted right by i.
+pub mask-is : (i : ℕ) → i ≤ 52 → 4503599627370495 / 2 ^ i ≡ 2 ^ (52 - i) - 1
+mask-is i small =
+    let p = 2 ^ (52 - i) in
+    let q = 2 ^ i in
+    let sum : 52 - i + i ≡ 52 = omega only (small) in
+    let total : p * q ≡ 4503599627370496 = sym (pow-add 2 (52 - i) i) ∙ ap (λ n. 2 ^ n) sum in
+    let pp : 0 < p = two-pow-pos (52 - i) in
+    let qp : 0 < q = two-pow-pos i in
+    let below : (p - 1) * q ≡ p * q - q = mul_comm (p - 1) q ∙ mul-sub q p 1 ∙ omega (mul_comm q p, mul-one q) in
+    let back : p - 1 + 1 ≡ p = omega only (pp) in
+    let above : (p - 1 + 1) * q ≡ p * q = ap (λ n. n * q) back in
+    div-eq_of_lt-le q (omega (total, below, qp)) (rw above (omega (total, qp)))
+
+-- The last j bits of a pattern are those of its fraction.
+pub mod-pow-mod : (b j k : ℕ) → j ≤ k → b % 2 ^ k % 2 ^ j ≡ b % 2 ^ j
+mod-pow-mod b j k le =
+    let sum : k ≡ j + (k - j) = omega only (le) in
+    let split : 2 ^ k ≡ 2 ^ j * 2 ^ (k - j) = ap (λ n. 2 ^ n) sum ∙ pow-add 2 j (k - j) in
+    let whole : b % 2 ^ k + 2 ^ j * (2 ^ (k - j) * (b / 2 ^ k)) ≡ b =
+      ap (λ w. b % 2 ^ k + w) (sym (mul_assoc (2 ^ j) (2 ^ (k - j)) (b / 2 ^ k)))
+        ∙ ap (λ m. b % 2 ^ k + m * (b / 2 ^ k)) (sym split) ∙ mod-add-div b (2 ^ k) in
+    sym (add-mul-mod_self_left (b % 2 ^ k) (2 ^ j) (2 ^ (k - j) * (b / 2 ^ k))) ∙ ap (λ n. n % 2 ^ j) whole
+
+-- The value of a finite pattern with the field suc x.
+pub value64 : (b x : ℕ) → b % 2 ^ 63 / 2 ^ 52 ≡ suc x → suc x < 2047
+    → HasValue (of_bits binary64 b) (leb (2 ^ 63) b) ((2 ^ 52 + b % 2 ^ 52) * 2 ^ x) (2 ^ 1074)
+value64 b x field small =
+    let finite : eqb (suc x) 2047 ≡ false = (eqb-eq-false_iff (suc x) 2047).1 λ same. omega (same, small) in
+    rw (field, finite) (odd_sign 53 (leb (2 ^ 63) b) (2 ^ 52 + b % 2 ^ 52) x 1074)
+
+-- Two steps of arithmetic, with the powers as unknowns.
+pub scale-sum : (a p u k c d : ℕ) → a * p ≡ c → p * k ≡ d → (c + p * u) * k ≡ (a + u) * d
+scale-sum a p u k c d e1 e2 = grind (e1, e2)
+
+pub split-sum : (a p u v c t : ℕ) → a * p ≡ c → p * u + v ≡ t → c + t ≡ v + p * (a + u)
+split-sum a p u v c t e1 e2 = grind (e1, e2)
+
+-- Zero with a sign, and the infinities and NaNs.
+pub zero-is : (s : Bool) → of_bits binary64 (cond s (2 ^ 63) 0) ≡ round binary64 s 0 1
+zero-is true = refl
+zero-is false = refl
+
+pub special : (s e q : Bool) (p : ℕ)
+    → canonicalize (cond e (inf s) (nan s q p)) ≡ to_whole toward_zero binary64 (cond e (inf s) (nan s q p))
+special s true q p = refl
+special s false q p = refl
+
+-- A float that the model's operations give is its own canonical float.
+pub canon-of : (x : Float) → Canonical x → canonicalize x ≡ x
+canon-of (nan _ _ _) h = sym (h tt)
+canon-of (inf _) h = refl
+canon-of (fin _ _ _) h = refl
+
+-- A pattern is its sign, its field and its fraction.
+pub parts : (b : ℕ) → b < 2 ^ 64 → b ≡ b % 2 ^ 63 / 2 ^ 52 * 2 ^ 52 + b % 2 ^ 52 + cond (leb (2 ^ 63) b) (2 ^ 63) 0
+parts b small =
+    let inner : 2 ^ 52 * (b % 2 ^ 63 / 2 ^ 52) + b % 2 ^ 63 % 2 ^ 52 ≡ b % 2 ^ 63 = div-add-mod (b % 2 ^ 63) (2 ^ 52) in
+    let low : b % 2 ^ 63 % 2 ^ 52 ≡ b % 2 ^ 52 = hid-mod binary64 b in
+    let top : b ≡ b % 2 ^ 63 + cond (leb (2 ^ 63) b) (2 ^ 63) 0 = by-top b small (leb (2 ^ 63) b) refl in
+    omega only (inner, low, top, mul_comm (2 ^ 52) (b % 2 ^ 63 / 2 ^ 52))
+  where
+    by-top : (b : ℕ) → b < 2 ^ 64 → (c : Bool) → leb (2 ^ 63) b ≡ c → b ≡ b % 2 ^ 63 + cond c (2 ^ 63) 0
+    by-top b small true same = grind
+    by-top b small false same = grind
+
+-- The field and the fraction of a pattern made of them.
+pub field-of : (k t : ℕ) → t < 2 ^ 52 → (suc k * 2 ^ 52 + t) / 2 ^ 52 ≡ suc k
+field-of k t small = omega
+
+pub fraction-of : (k t : ℕ) → t < 2 ^ 52 → (suc k * 2 ^ 52 + t) % 2 ^ 52 ≡ t
+fraction-of k t small = omega
+
+-- The value of a normal pattern.
+pub value-at : (s : Bool) (k t : ℕ) → t < 2 ^ 52 → suc k < 2047
+    → HasValue (of_bits binary64 (suc k * 2 ^ 52 + t + cond s (2 ^ 63) 0)) s ((2 ^ 52 + t) * 2 ^ k) (2 ^ 1074)
+value-at s k t small finite =
+    let r = suc k * 2 ^ 52 + t in
+    let fields : of_bits binary64 (r + cond s (2 ^ 63) 0) ≡ of_fields binary64 s (suc k) t =
+      of_bits-signed binary64 s r omega
+        ∙ ap (λ u. of_fields binary64 s u (r % 2 ^ 52)) (field-of k t small)
+        ∙ ap (λ u. of_fields binary64 s (suc k) u) (fraction-of k t small) in
+    let not_ones : eqb (suc k) 2047 ≡ false = (eqb-eq-false_iff (suc k) 2047).1 λ same. omega (same, finite) in
+    let normal : of_fields binary64 s (suc k) t ≡ odd 53 s (2 ^ 52 + t) k 1074 = rw not_ones refl in
+    rw (fields ∙ normal) (odd_sign 53 s (2 ^ 52 + t) k 1074)
+
+-- A normal pattern whose value is the whole number w is the float that rounding w gives.
+pub to-round : (s : Bool) (k t w : ℕ) → t < 2 ^ 52 → suc k < 2047 → (2 ^ 52 + t) * 2 ^ k ≡ w * 2 ^ 1074
+    → of_bits binary64 (suc k * 2 ^ 52 + t + cond s (2 ^ 63) 0) ≡ round binary64 s w 1
+to-round s k t w small finite same =
+    let x = of_bits binary64 (suc k * 2 ^ 52 + t + cond s (2 ^ 63) 0) in
+    let at : HasValue x s (w * 2 ^ 1074) (1 * 2 ^ 1074) = rw (← same, one-mul (2 ^ 1074)) (value-at s k t small finite) in
+    let mine : HasValue x s w 1 = rescale x s w 1 (2 ^ 1074) (two-pow-pos 1074) at in
+    let bound : 2 ^ k ≤ 2 ^ 2045 = pow-le-pow_right {n = 2} omega {i = k} {j = 2045} (omega only (finite)) in
+    let q_small : 2 ^ 52 + t < 2 ^ 53 = omega only (small) in
+    let in_range : (2 ^ 52 + t) * 2 ^ k < 2 ^ 2098 =
+      let a : (2 ^ 52 + t) * 2 ^ k < 2 ^ 53 * 2 ^ k = mul-lt-mul_of_pos_right q_small (two-pow-pos k) in
+      let b : 2 ^ 53 * 2 ^ k ≤ 2 ^ 53 * 2 ^ 2045 = mul-le-mul_left (2 ^ 53) bound in
+      omega only (a, b) in
+    let exact : w * 2 ^ 1074 ≡ (2 ^ 52 + t) * 2 ^ k * 1 = sym same ∙ sym (mul-one ((2 ^ 52 + t) * 2 ^ k)) in
+    let theirs : HasValue (round binary64 s w 1) s w 1 =
+      round_exact binary64 s w 1 (2 ^ 52 + t) k omega q_small in_range exact in
+    unique binary64 x (round binary64 s w 1) s w 1 omega (of_bits-fits binary64 (suc k * 2 ^ 52 + t + cond s (2 ^ 63) 0)) (round-fits binary64 s w 1) mine theirs
+
+mod _ (b : ℕ) (small : b < 2 ^ 64) where
+  -- The pattern, by its parts, when its field is normal.
+  pub normal-parts : (k : ℕ) → b % 2 ^ 63 / 2 ^ 52 ≡ suc k
+      → b ≡ suc k * 2 ^ 52 + b % 2 ^ 52 + cond (leb (2 ^ 63) b) (2 ^ 63) 0
+  normal-parts k field = parts b small ∙ ap (λ n. n * 2 ^ 52 + b % 2 ^ 52 + cond (leb (2 ^ 63) b) (2 ^ 63) 0) field
+
+  -- A normal float is its own canonical float.
+  pub canon-normal : (k : ℕ) → b % 2 ^ 63 / 2 ^ 52 ≡ suc k → suc k < 2047
+      → canonicalize (of_bits binary64 b) ≡ of_bits binary64 b
+  canon-normal k field finite =
+      let s = leb (2 ^ 63) b in
+      let t = b % 2 ^ 52 in
+      let at : HasValue (of_bits binary64 b) s ((2 ^ 52 + t) * 2 ^ k) (2 ^ 1074) =
+        subst (λ y. HasValue y s ((2 ^ 52 + t) * 2 ^ k) (2 ^ 1074)) (sym (ap (of_bits binary64) (normal-parts k field)))
+          (value-at s k t (mod-lt b (two-pow-pos 52)) finite) in
+      canon-fin (of_bits binary64 b) s _ _ at
+
+  -- The whole part of a normal float toward zero.
+  pub trunc-normal : (k : ℕ) → b % 2 ^ 63 / 2 ^ 52 ≡ suc k → suc k < 2047
+      → to_whole toward_zero binary64 (of_bits binary64 b)
+        ≡ round binary64 (leb (2 ^ 63) b) ((2 ^ 52 + b % 2 ^ 52) * 2 ^ k / 2 ^ 1074) 1
+  trunc-normal k field finite =
+      let s = leb (2 ^ 63) b in
+      let t = b % 2 ^ 52 in
+      let at : HasValue (of_bits binary64 b) s ((2 ^ 52 + t) * 2 ^ k) (2 ^ 1074) =
+        subst (λ y. HasValue y s ((2 ^ 52 + t) * 2 ^ k) (2 ^ 1074)) (sym (ap (of_bits binary64) (normal-parts k field)))
+          (value-at s k t (mod-lt b (two-pow-pos 52)) finite) in
+      trunc-of-value binary64 (of_bits binary64 b) s _ _ (two-pow-pos 1074) at
+
+  -- A normal float with no bits below the point is whole.
+  pub whole-normal : (k w : ℕ) → b % 2 ^ 63 / 2 ^ 52 ≡ suc k → suc k < 2047
+      → (2 ^ 52 + b % 2 ^ 52) * 2 ^ k ≡ w * 2 ^ 1074 → of_bits binary64 b ≡ round binary64 (leb (2 ^ 63) b) w 1
+  whole-normal k w field finite same =
+      ap (of_bits binary64) (normal-parts k field)
+        ∙ to-round (leb (2 ^ 63) b) k (b % 2 ^ 52) w (mod-lt b (two-pow-pos 52)) finite same
+
+  -- Above 2 ^ 52 every float is whole.
+  pub trunc-big : (k : ℕ) → b % 2 ^ 63 / 2 ^ 52 ≡ suc k → suc k < 2047 → 1074 ≤ k
+      → of_bits binary64 b ≡ to_whole toward_zero binary64 (of_bits binary64 b)
+  trunc-big k field finite big =
+      let v = 2 ^ 52 + b % 2 ^ 52 in
+      let w = v * 2 ^ (k - 1074) in
+      let back : k ≡ k - 1074 + 1074 = omega only (big) in
+      let split : 2 ^ k ≡ 2 ^ (k - 1074) * 2 ^ 1074 = ap (λ n. 2 ^ n) back ∙ pow-add 2 (k - 1074) 1074 in
+      let same : v * 2 ^ k ≡ w * 2 ^ 1074 = ap (λ n. v * n) split ∙ sym (mul_assoc v (2 ^ (k - 1074)) (2 ^ 1074)) in
+      let units : v * 2 ^ k / 2 ^ 1074 ≡ w = ap (λ n. n / 2 ^ 1074) same ∙ mul-div_left w (two-pow-pos 1074) in
+      whole-normal k w field finite same
+        ∙ sym (trunc-normal k field finite ∙ ap (λ n. round binary64 (leb (2 ^ 63) b) n 1) units)
+
+  -- Between 1 and 2 ^ 52, the last j bits are below the point.
+  pub trunc-mid : (k j : ℕ) → b % 2 ^ 63 / 2 ^ 52 ≡ suc k → k + j ≡ 1074 → j ≤ 52
+      → of_bits binary64 (b / 2 ^ j * 2 ^ j) ≡ to_whole toward_zero binary64 (of_bits binary64 b)
+  trunc-mid k j field sum le =
+      let s = leb (2 ^ 63) b in
+      let t = b % 2 ^ 52 in
+      let u = t / 2 ^ j in
+      let v = t % 2 ^ j in
+      let w = 2 ^ (52 - j) + u in
+      let pj = two-pow-pos j in
+      let t_small : t < 2 ^ 52 = mod-lt b (two-pow-pos 52) in
+      let v_small : v < 2 ^ j = mod-lt t pj in
+      let t_is : 2 ^ j * u + v ≡ t = div-add-mod t (2 ^ j) in
+      let s52 : 52 - j + j ≡ 52 = omega only (le) in
+      let s1074 : j + k ≡ 1074 = omega only (sum) in
+      let e52 : 2 ^ (52 - j) * 2 ^ j ≡ 2 ^ 52 = sym (pow-add 2 (52 - j) j) ∙ ap (λ n. 2 ^ n) s52 in
+      let e1074 : 2 ^ j * 2 ^ k ≡ 2 ^ 1074 = sym (pow-add 2 j k) ∙ ap (λ n. 2 ^ n) s1074 in
+      let finite : suc k < 2047 = omega only (sum) in
+      let q = suc k * 2 ^ (52 - j) + u + cond s (2 ^ (63 - j)) 0 in
+      let whole : b ≡ v + 2 ^ j * q = normal-parts k field ∙ by-sign s in
+      let quotient : b / 2 ^ j ≡ q =
+        ap (λ n. n / 2 ^ j) whole ∙ add-mul-div_left v q pj ∙ ap (λ n. n + q) (div-eq_of_lt v_small) ∙ zero-add q in
+      let cleared : b / 2 ^ j * 2 ^ j ≡ suc k * 2 ^ 52 + 2 ^ j * u + cond s (2 ^ 63) 0 =
+        ap (λ n. n * 2 ^ j) quotient ∙ back s in
+      let low_small : 2 ^ j * u < 2 ^ 52 = omega only (t_is, t_small) in
+      let exact : (2 ^ 52 + 2 ^ j * u) * 2 ^ k ≡ w * 2 ^ 1074 = scale-sum (2 ^ (52 - j)) (2 ^ j) u (2 ^ k) _ _ e52 e1074 in
+      let mine : of_bits binary64 (b / 2 ^ j * 2 ^ j) ≡ round binary64 s w 1 =
+        ap (of_bits binary64) cleared ∙ to-round s k (2 ^ j * u) w low_small finite exact in
+      let over : (2 ^ 52 + t) * 2 ^ k / 2 ^ 1074 ≡ (2 ^ 52 + t) / 2 ^ j =
+        ap (λ n. (2 ^ 52 + t) * 2 ^ k / n) (sym e1074) ∙ mul-div-mul_right (2 ^ 52 + t) (2 ^ j) (two-pow-pos k) in
+      let num : 2 ^ 52 + t ≡ v + 2 ^ j * w = split-sum (2 ^ (52 - j)) (2 ^ j) u v _ _ e52 t_is in
+      let units : (2 ^ 52 + t) * 2 ^ k / 2 ^ 1074 ≡ w =
+        over ∙ ap (λ n. n / 2 ^ j) num ∙ add-mul-div_left v w pj ∙ ap (λ n. n + w) (div-eq_of_lt v_small) ∙ zero-add w in
+      mine ∙ sym (trunc-normal k field (omega only (sum)) ∙ ap (λ n. round binary64 s n 1) units)
+    where
+      by-sign : (c : Bool) → suc k * 2 ^ 52 + b % 2 ^ 52 + cond c (2 ^ 63) 0
+          ≡ b % 2 ^ 52 % 2 ^ j + 2 ^ j * (suc k * 2 ^ (52 - j) + b % 2 ^ 52 / 2 ^ j + cond c (2 ^ (63 - j)) 0)
+      by-sign true = grind (div-add-mod (b % 2 ^ 52) (2 ^ j), pow-add 2 (52 - j) j, pow-add 2 (63 - j) j)
+      by-sign false = grind (div-add-mod (b % 2 ^ 52) (2 ^ j), pow-add 2 (52 - j) j)
+      back : (c : Bool) → (suc k * 2 ^ (52 - j) + b % 2 ^ 52 / 2 ^ j + cond c (2 ^ (63 - j)) 0) * 2 ^ j
+          ≡ suc k * 2 ^ 52 + 2 ^ j * (b % 2 ^ 52 / 2 ^ j) + cond c (2 ^ 63) 0
+      back true = grind (pow-add 2 (52 - j) j, pow-add 2 (63 - j) j)
+      back false = grind (pow-add 2 (52 - j) j)
+
+  -- Below 1, the whole part toward zero is zero with the float's sign.
+  pub trunc-small : b % 2 ^ 63 / 2 ^ 52 < 1023
+      → of_bits binary64 (cond (leb (2 ^ 63) b) (2 ^ 63) 0) ≡ to_whole toward_zero binary64 (of_bits binary64 b)
+  trunc-small below = by-field (b % 2 ^ 63 / 2 ^ 52) refl below
+    where
+      by-field : (n : ℕ) → b % 2 ^ 63 / 2 ^ 52 ≡ n → n < 1023
+          → of_bits binary64 (cond (leb (2 ^ 63) b) (2 ^ 63) 0) ≡ to_whole toward_zero binary64 (of_bits binary64 b)
+      by-field zero field below =
+          let s = leb (2 ^ 63) b in
+          let t = b % 2 ^ 52 in
+          let fields : of_bits binary64 b ≡ odd 53 s t 0 1074 =
+            of_bits-fields binary64 b ∙ ap (λ n. of_fields binary64 s n t) field in
+          let at : HasValue (of_bits binary64 b) s (t * 2 ^ 0) (2 ^ 1074) =
+            subst (λ y. HasValue y s (t * 2 ^ 0) (2 ^ 1074)) (sym fields) (odd_sign 53 s t 0 1074) in
+          let t_small : t < 2 ^ 52 = mod-lt b (two-pow-pos 52) in
+          let none : t * 2 ^ 0 / 2 ^ 1074 ≡ 0 = div-eq_of_lt (omega only (t_small)) in
+          zero-is s ∙ sym (trunc-of-value binary64 (of_bits binary64 b) s _ _ (two-pow-pos 1074) at
+            ∙ ap (λ n. round binary64 s n 1) none)
+      by-field (suc k) field below =
+          let t_small : b % 2 ^ 52 < 2 ^ 52 = mod-lt b (two-pow-pos 52) in
+          let bound : 2 ^ k ≤ 2 ^ 1021 = pow-le-pow_right {n = 2} omega {i = k} {j = 1021} (omega only (below)) in
+          let a : (2 ^ 52 + b % 2 ^ 52) * 2 ^ k < 2 ^ 53 * 2 ^ k =
+            mul-lt-mul_of_pos_right (omega only (t_small)) (two-pow-pos k) in
+          let c : 2 ^ 53 * 2 ^ k ≤ 2 ^ 53 * 2 ^ 1021 = mul-le-mul_left (2 ^ 53) bound in
+          let none : (2 ^ 52 + b % 2 ^ 52) * 2 ^ k / 2 ^ 1074 ≡ 0 = div-eq_of_lt (omega only (a, c)) in
+          zero-is (leb (2 ^ 63) b) ∙ sym (trunc-normal k field (omega only (below))
+            ∙ ap (λ n. round binary64 (leb (2 ^ 63) b) n 1) none)
+
+  -- The field of all ones holds the infinities and the NaNs, which are their own whole parts.
+  pub trunc-special : b % 2 ^ 63 / 2 ^ 52 ≡ 2047
+      → canonicalize (of_bits binary64 b) ≡ to_whole toward_zero binary64 (of_bits binary64 b)
+  trunc-special field =
+      let s = leb (2 ^ 63) b in
+      let t = b % 2 ^ 52 in
+      let fields : of_bits binary64 b ≡ cond (eqb t 0) (inf s) (nan s (leb (quiet binary64) t) (t % quiet binary64)) =
+        of_bits-fields binary64 b ∙ ap (λ n. of_fields binary64 s n t) field in
+      ap canonicalize fields ∙ special s (eqb t 0) (leb (quiet binary64) t) (t % quiet binary64)
+        ∙ ap (to_whole toward_zero binary64) (sym fields)
+
+-- What the answers of the code end with.
+pub finish : (x y : Float) (b : ℕ) → of_bits binary64 b ≡ x → y ≡ to_whole toward_zero binary64 (of_bits binary64 b)
+    → canonicalize y ≡ to_whole toward_zero binary64 x
+finish x y b back same =
+    ap canonicalize same ∙ canon-of _ (to_whole_canonical toward_zero binary64 (of_bits binary64 b))
+      ∙ ap (to_whole toward_zero binary64) back
+
+-- The mask of the code, as a power of two.
+pub mask-pow : (i : ℕ) → i ≤ 52 → 2 ^ 64 - 1 - 4503599627370495 / 2 ^ i ≡ bit_not 64 (2 ^ (52 - i) - 1)
+mask-pow i small =
+    let bound : 2 ^ (52 - i) ≤ 2 ^ 52 = pow-le-pow_right {n = 2} omega {i = 52 - i} {j = 52} omega in
+    ap (λ n. 2 ^ 64 - 1 - n) (mask-is i small) ∙ sym (bit_not_of_lt 64 (2 ^ (52 - i) - 1) (omega only (bound)))
+
+-- Five clauses for each rounding: the infinities and the NaNs are their own whole parts.
+pub special-r : (r : Rounding) (s e q : Bool) (p : ℕ)
+    → canonicalize (cond e (inf s) (nan s q p)) ≡ to_whole r binary64 (cond e (inf s) (nan s q p))
+special-r toward_zero s true q p = refl
+special-r toward_zero s false q p = refl
+special-r toward_negative s true q p = refl
+special-r toward_negative s false q p = refl
+special-r toward_positive s true q p = refl
+special-r toward_positive s false q p = refl
+special-r ties_away s true q p = refl
+special-r ties_away s false q p = refl
+special-r ties_even s true q p = refl
+special-r ties_even s false q p = refl
+
+pub one-is : (s : Bool) → of_bits binary64 (4607182418800017408 + cond s (2 ^ 63) 0) ≡ round binary64 s 1 1
+one-is true = refl
+one-is false = refl
+
+pub swap3 : (p w q d : ℕ) → p * q ≡ d → p * w * q ≡ w * d
+swap3 p w q d same = grind (same)
+
+pub finish-r : (r : Rounding) (x y : Float) (b : ℕ) → of_bits binary64 b ≡ x
+    → y ≡ to_whole r binary64 (of_bits binary64 b) → canonicalize y ≡ to_whole r binary64 x
+finish-r r x y b back same =
+    ap canonicalize same ∙ canon-of _ (to_whole_canonical r binary64 (of_bits binary64 b)) ∙ ap (to_whole r binary64) back
+
+mod _ (r : Rounding) (directed : Directed r) (b : ℕ) (small : b < 2 ^ 64) where
+  pub value-b : (k : ℕ) → b % 2 ^ 63 / 2 ^ 52 ≡ suc k → suc k < 2047
+      → HasValue (of_bits binary64 b) (leb (2 ^ 63) b) ((2 ^ 52 + b % 2 ^ 52) * 2 ^ k) (2 ^ 1074)
+  value-b k field finite =
+      subst (λ y. HasValue y (leb (2 ^ 63) b) ((2 ^ 52 + b % 2 ^ 52) * 2 ^ k) (2 ^ 1074))
+        (sym (ap (of_bits binary64) (normal-parts b small k field)))
+        (value-at (leb (2 ^ 63) b) k (b % 2 ^ 52) (mod-lt b (two-pow-pos 52)) finite)
+
+  pub dir-special : b % 2 ^ 63 / 2 ^ 52 ≡ 2047 → canonicalize (of_bits binary64 b) ≡ to_whole r binary64 (of_bits binary64 b)
+  dir-special field =
+      let s = leb (2 ^ 63) b in
+      let t = b % 2 ^ 52 in
+      let fields : of_bits binary64 b ≡ cond (eqb t 0) (inf s) (nan s (leb (quiet binary64) t) (t % quiet binary64)) =
+        of_bits-fields binary64 b ∙ ap (λ n. of_fields binary64 s n t) field in
+      ap canonicalize fields ∙ special-r r s (eqb t 0) (leb (quiet binary64) t) (t % quiet binary64)
+        ∙ ap (to_whole r binary64) (sym fields)
+
+  -- A normal float whose value is whole.
+  pub dir-whole : (k w : ℕ) → b % 2 ^ 63 / 2 ^ 52 ≡ suc k → suc k < 2047
+      → (2 ^ 52 + b % 2 ^ 52) * 2 ^ k ≡ w * 2 ^ 1074 → of_bits binary64 b ≡ to_whole r binary64 (of_bits binary64 b)
+  dir-whole k w field finite same =
+      let s = leb (2 ^ 63) b in
+      let at : HasValue (of_bits binary64 b) s (w * 2 ^ 1074) (2 ^ 1074) =
+        subst (λ n. HasValue (of_bits binary64 b) s n (2 ^ 1074)) same (value-b k field finite) in
+      whole-normal b small k w field finite same
+        ∙ sym (exact-of-value r directed binary64 (of_bits binary64 b) s w (2 ^ 1074) (two-pow-pos 1074) at)
+
+  pub dir-big : (k : ℕ) → b % 2 ^ 63 / 2 ^ 52 ≡ suc k → suc k < 2047 → 1074 ≤ k
+      → of_bits binary64 b ≡ to_whole r binary64 (of_bits binary64 b)
+  dir-big k field finite big =
+      let v = 2 ^ 52 + b % 2 ^ 52 in
+      let w = v * 2 ^ (k - 1074) in
+      let back : k ≡ k - 1074 + 1074 = omega only (big) in
+      let split : 2 ^ k ≡ 2 ^ (k - 1074) * 2 ^ 1074 = ap (λ n. 2 ^ n) back ∙ pow-add 2 (k - 1074) 1074 in
+      let same : v * 2 ^ k ≡ w * 2 ^ 1074 = ap (λ n. v * n) split ∙ sym (mul_assoc v (2 ^ (k - 1074)) (2 ^ 1074)) in
+      dir-whole k w field finite same
+
+  -- Between 1 and 2 ^ 52: whole already, or cut at the point and moved one unit away from zero if the rounding says so.
+  pub dir-mid : (k j : ℕ) → b % 2 ^ 63 / 2 ^ 52 ≡ suc k → k + j ≡ 1074 → j ≤ 52
+      → (b % 2 ^ j ≡ 0 → of_bits binary64 b ≡ to_whole r binary64 (of_bits binary64 b))
+        × (0 < b % 2 ^ j → of_bits binary64 ((b + cond (away r (leb (2 ^ 63) b)) (2 ^ j - 1) 0) / 2 ^ j * 2 ^ j)
+             ≡ to_whole r binary64 (of_bits binary64 b))
+  dir-mid k j field sum le =
+      let s = leb (2 ^ 63) b in
+      let t = b % 2 ^ 52 in
+      let u = t / 2 ^ j in
+      let v = t % 2 ^ j in
+      let w = 2 ^ (52 - j) + u in
+      let pj = two-pow-pos j in
+      let pk = two-pow-pos k in
+      let t_small : t < 2 ^ 52 = mod-lt b (two-pow-pos 52) in
+      let v_small : v < 2 ^ j = mod-lt t pj in
+      let v_is : v ≡ b % 2 ^ j = mod-pow-mod b j 52 le in
+      let t_is : 2 ^ j * u + v ≡ t = div-add-mod t (2 ^ j) in
+      let s52 : 52 - j + j ≡ 52 = omega only (le) in
+      let s1074 : j + k ≡ 1074 = omega only (sum) in
+      let e52 : 2 ^ (52 - j) * 2 ^ j ≡ 2 ^ 52 = sym (pow-add 2 (52 - j) j) ∙ ap (λ n. 2 ^ n) s52 in
+      let e1074 : 2 ^ j * 2 ^ k ≡ 2 ^ 1074 = sym (pow-add 2 j k) ∙ ap (λ n. 2 ^ n) s1074 in
+      let finite : suc k < 2047 = omega only (sum) in
+      let num : 2 ^ 52 + t ≡ v + 2 ^ j * w = split-sum (2 ^ (52 - j)) (2 ^ j) u v _ _ e52 t_is in
+      let total : (2 ^ 52 + t) * 2 ^ k ≡ v * 2 ^ k + w * 2 ^ 1074 =
+        ap (λ n. n * 2 ^ k) num ∙ add-mul v (2 ^ j * w) (2 ^ k) ∙ ap (λ n. v * 2 ^ k + n) (swap3 (2 ^ j) w (2 ^ k) _ e1074) in
+      let at = value-b k field finite in
+      let q = suc k * 2 ^ (52 - j) + u + cond s (2 ^ (63 - j)) 0 in
+      let whole : b ≡ v + 2 ^ j * q = normal-parts b small k field ∙ by-sign s in
+      let exact-case : b % 2 ^ j ≡ 0 → of_bits binary64 b ≡ to_whole r binary64 (of_bits binary64 b) =
+        λ none.
+          let tidy : 0 * 2 ^ k + w * 2 ^ 1074 ≡ w * 2 ^ 1074 = omega only in
+          dir-whole k w field finite (total ∙ ap (λ n. n * 2 ^ k + w * 2 ^ 1074) (v_is ∙ none) ∙ tidy) in
+      let cut-case : 0 < b % 2 ^ j → of_bits binary64 ((b + cond (away r s) (2 ^ j - 1) 0) / 2 ^ j * 2 ^ j)
+          ≡ to_whole r binary64 (of_bits binary64 b) =
+        λ some.
+          (elim (away r s) as (λ a. away r s ≡ a
+              → of_bits binary64 ((b + cond a (2 ^ j - 1) 0) / 2 ^ j * 2 ^ j) ≡ to_whole r binary64 (of_bits binary64 b)) [
+            | false ↦ λ a.
+                let quotient : b / 2 ^ j ≡ q =
+                  ap (λ n. n / 2 ^ j) whole ∙ add-mul-div_left v q pj ∙ ap (λ n. n + q) (div-eq_of_lt v_small) ∙ zero-add q in
+                let cleared : b / 2 ^ j * 2 ^ j ≡ suc k * 2 ^ 52 + 2 ^ j * u + cond s (2 ^ 63) 0 =
+                  ap (λ n. n * 2 ^ j) quotient ∙ back s in
+                let tidy : b + 0 ≡ b = omega only in
+                let low_small : 2 ^ j * u < 2 ^ 52 = omega only (t_is, t_small) in
+                let exact : (2 ^ 52 + 2 ^ j * u) * 2 ^ k ≡ w * 2 ^ 1074 = scale-sum (2 ^ (52 - j)) (2 ^ j) u (2 ^ k) _ _ e52 e1074 in
+                let mine : of_bits binary64 ((b + 0) / 2 ^ j * 2 ^ j) ≡ round binary64 s w 1 =
+                  ap (λ n. of_bits binary64 (n / 2 ^ j * 2 ^ j)) tidy ∙ ap (of_bits binary64) cleared
+                    ∙ to-round s k (2 ^ j * u) w low_small finite exact in
+                let over : (2 ^ 52 + t) * 2 ^ k / 2 ^ 1074 ≡ (2 ^ 52 + t) / 2 ^ j =
+                  ap (λ n. (2 ^ 52 + t) * 2 ^ k / n) (sym e1074) ∙ mul-div-mul_right (2 ^ 52 + t) (2 ^ j) pk in
+                let units : (2 ^ 52 + t) * 2 ^ k / 2 ^ 1074 ≡ w =
+                  over ∙ ap (λ n. n / 2 ^ j) num ∙ add-mul-div_left v w pj ∙ ap (λ n. n + w) (div-eq_of_lt v_small) ∙ zero-add w in
+                mine ∙ sym (near-of-value r directed binary64 (of_bits binary64 b) s _ _ (two-pow-pos 1074) at a
+                  ∙ ap (λ n. round binary64 s n 1) units)
+            | true ↦ λ a.
+                let v_pos : 0 < v = omega only (v_is, some) in
+                let d0 : 2 ^ j * (q + 1) ≡ 2 ^ j * q + 2 ^ j = mul-add (2 ^ j) q 1 ∙ ap (λ n. 2 ^ j * q + n) (mul-one (2 ^ j)) in
+                let whole2 : b + (2 ^ j - 1) ≡ v - 1 + 2 ^ j * (q + 1) = omega only (whole, d0, v_pos, pj) in
+                let quotient : (b + (2 ^ j - 1)) / 2 ^ j ≡ q + 1 =
+                  ap (λ n. n / 2 ^ j) whole2 ∙ add-mul-div_left (v - 1) (q + 1) pj
+                    ∙ ap (λ n. n + (q + 1)) (div-eq_of_lt (omega only (v_small))) ∙ zero-add (q + 1) in
+                let d1 : (q + 1) * 2 ^ j ≡ q * 2 ^ j + 2 ^ j = add-mul q 1 (2 ^ j) ∙ ap (λ n. q * 2 ^ j + n) (one-mul (2 ^ j)) in
+                let d2 : 2 ^ j * (u + 1) ≡ 2 ^ j * u + 2 ^ j = mul-add (2 ^ j) u 1 ∙ ap (λ n. 2 ^ j * u + n) (mul-one (2 ^ j)) in
+                let b3 : q * 2 ^ j ≡ suc k * 2 ^ 52 + 2 ^ j * u + cond s (2 ^ 63) 0 = back s in
+                let lifted : q * 2 ^ j + 2 ^ j ≡ suc k * 2 ^ 52 + 2 ^ j * (u + 1) + cond s (2 ^ 63) 0 = omega only (b3, d2) in
+                let cleared : (b + (2 ^ j - 1)) / 2 ^ j * 2 ^ j ≡ suc k * 2 ^ 52 + 2 ^ j * (u + 1) + cond s (2 ^ 63) 0 =
+                  ap (λ n. n * 2 ^ j) quotient ∙ d1 ∙ lifted in
+                let u_small : u < 2 ^ (52 - j) =
+                  lt_of_mul-lt-mul_right (2 ^ j) (omega only (t_is, t_small, e52, mul_comm u (2 ^ j))) in
+                let m1 : 2 ^ j * (u + 1) ≤ 2 ^ j * 2 ^ (52 - j) = mul-le-mul_left (2 ^ j) (omega only (u_small)) in
+                let fits_up : 2 ^ j * (u + 1) ≤ 2 ^ 52 = omega only (m1, e52, mul_comm (2 ^ j) (2 ^ (52 - j))) in
+                let w1 : 2 ^ (52 - j) + (u + 1) ≡ w + 1 = omega only in
+                let exact : (2 ^ 52 + 2 ^ j * (u + 1)) * 2 ^ k ≡ (w + 1) * 2 ^ 1074 =
+                  scale-sum (2 ^ (52 - j)) (2 ^ j) (u + 1) (2 ^ k) _ _ e52 e1074 ∙ ap (λ n. n * 2 ^ 1074) w1 in
+                let cases : (2 ^ j * (u + 1) < 2 ^ 52) ⊎ (2 ^ j * (u + 1) ≡ 2 ^ 52) = omega only (fits_up) in
+                let rounded : of_bits binary64 (suc k * 2 ^ 52 + 2 ^ j * (u + 1) + cond s (2 ^ 63) 0) ≡ round binary64 s (w + 1) 1 =
+                  elim cases [
+                    | inl lt ↦ to-round s k (2 ^ j * (u + 1)) (w + 1) lt finite exact
+                    | inr eq ↦
+                        let sm : suc (suc k) * 2 ^ 52 ≡ suc k * 2 ^ 52 + 2 ^ 52 = suc-mul (suc k) (2 ^ 52) in
+                        let pat : suc k * 2 ^ 52 + 2 ^ j * (u + 1) + cond s (2 ^ 63) 0 ≡ suc (suc k) * 2 ^ 52 + 0 + cond s (2 ^ 63) 0 =
+                          omega only (eq, sm) in
+                        let p2 : 2 ^ suc k ≡ 2 ^ k * 2 = pow-suc 2 k in
+                        let e3 : (2 ^ 52 + 2 ^ j * (u + 1)) * 2 ^ k ≡ (2 ^ 52 + 2 ^ 52) * 2 ^ k = ap (λ n. (2 ^ 52 + n) * 2 ^ k) eq in
+                        let ex2 : (2 ^ 52 + 0) * 2 ^ suc k ≡ (w + 1) * 2 ^ 1074 = omega only (p2, e3, exact) in
+                        ap (of_bits binary64) pat ∙ to-round s (suc k) 0 (w + 1) (two-pow-pos 52) (omega only (sum)) ex2
+                  ] in
+                let vk : v * 2 ^ k < 2 ^ j * 2 ^ k = mul-lt-mul_of_pos_right v_small pk in
+                let dist : (w + 1) * 2 ^ 1074 ≡ w * 2 ^ 1074 + 2 ^ 1074 = add-mul w 1 (2 ^ 1074) ∙ ap (λ n. w * 2 ^ 1074 + n) (one-mul (2 ^ 1074)) in
+                let lo : (2 ^ 52 + t) * 2 ^ k ≤ (w + 1) * 2 ^ 1074 = omega only (total, vk, e1074, dist) in
+                let one_le : 1 * 2 ^ k ≤ v * 2 ^ k = mul-le-mul_right (2 ^ k) (omega only (v_pos)) in
+                let hi : (w + 1) * 2 ^ 1074 < (2 ^ 52 + t) * 2 ^ k + 2 ^ 1074 = omega only (total, one_le, one-mul (2 ^ k), pk, dist) in
+                ap (of_bits binary64) cleared ∙ rounded
+                  ∙ sym (far-of-value r binary64 (of_bits binary64 b) s _ (2 ^ 1074) (w + 1) (two-pow-pos 1074) at a lo hi)
+          ]) refl in
+      (exact-case, cut-case)
+    where
+      by-sign : (c : Bool) → suc k * 2 ^ 52 + b % 2 ^ 52 + cond c (2 ^ 63) 0
+          ≡ b % 2 ^ 52 % 2 ^ j + 2 ^ j * (suc k * 2 ^ (52 - j) + b % 2 ^ 52 / 2 ^ j + cond c (2 ^ (63 - j)) 0)
+      by-sign true = grind (div-add-mod (b % 2 ^ 52) (2 ^ j), pow-add 2 (52 - j) j, pow-add 2 (63 - j) j)
+      by-sign false = grind (div-add-mod (b % 2 ^ 52) (2 ^ j), pow-add 2 (52 - j) j)
+      back : (c : Bool) → (suc k * 2 ^ (52 - j) + b % 2 ^ 52 / 2 ^ j + cond c (2 ^ (63 - j)) 0) * 2 ^ j
+          ≡ suc k * 2 ^ 52 + 2 ^ j * (b % 2 ^ 52 / 2 ^ j) + cond c (2 ^ 63) 0
+      back true = grind (pow-add 2 (52 - j) j, pow-add 2 (63 - j) j)
+      back false = grind (pow-add 2 (52 - j) j)
+
+  -- Below 1: the value is less than one unit.
+  pub small-value : b % 2 ^ 63 / 2 ^ 52 < 1023
+      → (v : ℕ) × HasValue (of_bits binary64 b) (leb (2 ^ 63) b) v (2 ^ 1074) × (v < 2 ^ 1074)
+        × (0 < b % 2 ^ 63 → 0 < v) × (b % 2 ^ 63 ≡ 0 → v ≡ 0)
+  small-value below = by-field (b % 2 ^ 63 / 2 ^ 52) refl below
+    where
+      by-field : (n : ℕ) → b % 2 ^ 63 / 2 ^ 52 ≡ n → n < 1023
+          → (v : ℕ) × HasValue (of_bits binary64 b) (leb (2 ^ 63) b) v (2 ^ 1074) × (v < 2 ^ 1074)
+            × (0 < b % 2 ^ 63 → 0 < v) × (b % 2 ^ 63 ≡ 0 → v ≡ 0)
+      by-field zero field below =
+          let s = leb (2 ^ 63) b in
+          let t = b % 2 ^ 52 in
+          let fields : of_bits binary64 b ≡ odd 53 s t 0 1074 =
+            of_bits-fields binary64 b ∙ ap (λ n. of_fields binary64 s n t) field in
+          let at : HasValue (of_bits binary64 b) s (t * 2 ^ 0) (2 ^ 1074) =
+            subst (λ y. HasValue y s (t * 2 ^ 0) (2 ^ 1074)) (sym fields) (odd_sign 53 s t 0 1074) in
+          let t_small : t < 2 ^ 52 = mod-lt b (two-pow-pos 52) in
+          let split : 2 ^ 52 * (b % 2 ^ 63 / 2 ^ 52) + b % 2 ^ 63 % 2 ^ 52 ≡ b % 2 ^ 63 = div-add-mod (b % 2 ^ 63) (2 ^ 52) in
+          let low : b % 2 ^ 63 % 2 ^ 52 ≡ b % 2 ^ 52 = hid-mod binary64 b in
+          let is_t : b % 2 ^ 63 ≡ t = omega only (split, low, field) in
+          (t * 2 ^ 0, at, omega only (t_small), λ p. omega only (p, is_t), λ z. omega only (z, is_t))
+      by-field (suc k) field below =
+          let t_small : b % 2 ^ 52 < 2 ^ 52 = mod-lt b (two-pow-pos 52) in
+          let bound : 2 ^ k ≤ 2 ^ 1021 = pow-le-pow_right {n = 2} omega {i = k} {j = 1021} (omega only (below)) in
+          let a : (2 ^ 52 + b % 2 ^ 52) * 2 ^ k < 2 ^ 53 * 2 ^ k =
+            mul-lt-mul_of_pos_right (omega only (t_small)) (two-pow-pos k) in
+          let c : 2 ^ 53 * 2 ^ k ≤ 2 ^ 53 * 2 ^ 1021 = mul-le-mul_left (2 ^ 53) bound in
+          let one : 1 * 1 ≤ (2 ^ 52 + b % 2 ^ 52) * 2 ^ k = mul-le-mul {n₁ = 1} {m₁ = 1} {n₂ = 2 ^ 52 + b % 2 ^ 52} {m₂ = 2 ^ k} (omega only) (two-pow-pos k) in
+          ((2 ^ 52 + b % 2 ^ 52) * 2 ^ k, value-b k field (omega only (below)), omega only (a, c), λ p. omega only (one),
+            λ z. let no : ⊥ = omega only (z, field) in absurd no)
+
+  pub small-near : b % 2 ^ 63 / 2 ^ 52 < 1023 → away r (leb (2 ^ 63) b) ≡ false
+      → of_bits binary64 (cond (leb (2 ^ 63) b) (2 ^ 63) 0) ≡ to_whole r binary64 (of_bits binary64 b)
+  small-near below a =
+      let (v, at, lt, _, _) = small-value below in
+      zero-is (leb (2 ^ 63) b) ∙ sym (near-of-value r directed binary64 (of_bits binary64 b) _ v (2 ^ 1074) (two-pow-pos 1074) at a
+        ∙ ap (λ n. round binary64 (leb (2 ^ 63) b) n 1) (div-eq_of_lt lt))
+
+  pub small-one : b % 2 ^ 63 / 2 ^ 52 < 1023 → away r (leb (2 ^ 63) b) ≡ true → 0 < b % 2 ^ 63
+      → of_bits binary64 (4607182418800017408 + cond (leb (2 ^ 63) b) (2 ^ 63) 0) ≡ to_whole r binary64 (of_bits binary64 b)
+  small-one below a nonzero =
+      let (v, at, lt, positive, _) = small-value below in
+      let v_pos : 0 < v = positive nonzero in
+      one-is (leb (2 ^ 63) b) ∙ sym (far-of-value r binary64 (of_bits binary64 b) _ v (2 ^ 1074) 1 (two-pow-pos 1074) at a
+        (omega only (lt)) (omega only (v_pos)))
+
+  pub small-zero : b % 2 ^ 63 / 2 ^ 52 < 1023 → away r (leb (2 ^ 63) b) ≡ true → b % 2 ^ 63 ≡ 0
+      → of_bits binary64 b ≡ to_whole r binary64 (of_bits binary64 b)
+  small-zero below a z =
+      let (v, at, lt, _, none) = small-value below in
+      let v_zero : v ≡ 0 = none z in
+      let pieces = parts b small in
+      let low : b % 2 ^ 63 % 2 ^ 52 ≡ b % 2 ^ 52 = hid-mod binary64 b in
+      let just : b ≡ cond (leb (2 ^ 63) b) (2 ^ 63) 0 = omega only (pieces, z, low) in
+      ap (of_bits binary64) just ∙ zero-is (leb (2 ^ 63) b)
+        ∙ sym (far-of-value r binary64 (of_bits binary64 b) _ v (2 ^ 1074) 0 (two-pow-pos 1074) at a
+            (omega only (v_zero)) (omega only (v_zero)))

@@ -1,0 +1,52 @@
+-- Copyright 2026 The libm-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- fmin and fmax: the test of the code is C's definition, and times 1.0 changes only the bits of a NaN.
+
+from RattleGenerated.Prelude use Bool, cond, false, pos, true, ℕ, ◌*◌, ◌||◌, ◌≡◌
+from Rattle.libm.specs use greater, lesser
+from RattleFloats.Support.Scale use round_same
+from RattleIeee.Arithmetic use mul
+from RattleIeee.Compare use lt
+from RattleIeee.Float use Float, Format, canonicalize, down, fin, inf, is_nan, nan, up
+from RattleSep.Proofs.Floats use rounded_same
+from RattleSep.Proofs.Ieee.Class use fits
+from RattleSep.Proofs.Ieee.Fits use down_pos
+from RattleTriples.Tests use T
+from std.Path use refl, ◌∙◌
+
+pub lesser-code : (x y : Float) → canonicalize (cond (is_nan y || lt x y) x y) ≡ canonicalize (lesser x y)
+lesser-code (nan _ _ _) (nan _ _ _) = refl
+lesser-code (nan _ _ _) (inf _) = refl
+lesser-code (nan _ _ _) (fin _ _ _) = refl
+lesser-code (inf _) (nan _ _ _) = refl
+lesser-code (fin _ _ _) (nan _ _ _) = refl
+lesser-code (inf _) (inf _) = refl
+lesser-code (inf _) (fin _ _ _) = refl
+lesser-code (fin _ _ _) (inf _) = refl
+lesser-code (fin _ _ _) (fin _ _ _) = refl
+
+pub greater-code : (x y : Float) → canonicalize (cond (is_nan x || lt x y) y x) ≡ canonicalize (greater x y)
+greater-code (nan _ _ _) (nan _ _ _) = refl
+greater-code (nan _ _ _) (inf _) = refl
+greater-code (nan _ _ _) (fin _ _ _) = refl
+greater-code (inf _) (nan _ _ _) = refl
+greater-code (fin _ _ _) (nan _ _ _) = refl
+greater-code (inf _) (inf _) = refl
+greater-code (inf _) (fin _ _ _) = refl
+greater-code (fin _ _ _) (inf _) = refl
+greater-code (fin _ _ _) (fin _ _ _) = refl
+
+-- Times one, a float that fits is itself, and a NaN the canonical one.
+pub times-one : (f : Format) (r : Float) → T (fits f r) → mul f (canonicalize r) (fin false 1 (pos 0)) ≡ canonicalize r
+times-one f (nan _ _ _) _ = refl
+times-one f (inf true) _ = refl
+times-one f (inf false) _ = refl
+times-one f (fin true m e) held =
+    round_same f true (m * up e * (1 * up (pos 0))) (down e * down (pos 0)) (m * up e) (down e)
+      (omega (down_pos e)) (down_pos e) omega
+    ∙ rounded_same f (fin true m e) held
+times-one f (fin false m e) held =
+    round_same f false (m * up e * (1 * up (pos 0))) (down e * down (pos 0)) (m * up e) (down e)
+      (omega (down_pos e)) (down_pos e) omega
+    ∙ rounded_same f (fin false m e) held

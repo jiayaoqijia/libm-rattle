@@ -1,0 +1,244 @@
+// Copyright 2026 The libm-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+//
+// Derived from the Rust crate `libm` 0.2.16 (MIT license), files `powf.rs`.
+// Their origin is the mathematics of FreeBSD (msun), by way of musl.
+// Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+// Permission to use, copy, modify, and distribute this software is freely granted, provided that this notice is
+// preserved.
+
+//! x to the power y in f32, as the crate's `powf` from FreeBSD: the steps of `pow`, in f32, with parts of 12 bits.
+
+use core::num::MaybeNan;
+use core::num::casts::FloatCast;
+
+use crate::float::{cf, of_bitsf, outf};
+use crate::scale::scalef;
+
+type S = MaybeNan<f32>;
+
+#[total]
+fn chop(x: S, mask: u32) -> S {
+    of_bitsf(x.to_bits() & mask)
+}
+
+const BP: [f32; 2] = [1.0, 1.5];
+const DP_H: [f32; 2] = [0.0, 5.84960938e-01];
+const DP_L: [f32; 2] = [0.0, 1.56322085e-06];
+const TWO24: f32 = 16777216.0;
+const HUGE: f32 = 1.0e30;
+const TINY: f32 = 1.0e-30;
+const L1: f32 = 6.0000002384e-01;
+const L2: f32 = 4.2857143283e-01;
+const L3: f32 = 3.3333334327e-01;
+const L4: f32 = 2.7272811532e-01;
+const L5: f32 = 2.3066075146e-01;
+const L6: f32 = 2.0697501302e-01;
+const P1: f32 = 1.6666667163e-01;
+const P2: f32 = -2.7777778450e-03;
+const P3: f32 = 6.6137559770e-05;
+const P4: f32 = -1.6533901999e-06;
+const P5: f32 = 4.1381369442e-08;
+const LG2: f32 = 6.9314718246e-01;
+const LG2_H: f32 = 6.93145752e-01;
+const LG2_L: f32 = 1.42860654e-06;
+const OVT: f32 = 4.2995665694e-08;
+const CP: f32 = 9.6179670095e-01;
+const CP_H: f32 = 9.6191406250e-01;
+const CP_L: f32 = -1.1736857402e-04;
+const IVLN2: f32 = 1.4426950216e+00;
+const IVLN2_H: f32 = 1.4426879883e+00;
+const IVLN2_L: f32 = 7.0526075433e-06;
+
+/// x to the power y.
+#[total]
+pub fn powf(x: f32, y: f32) -> f32 {
+    outf(powf_of(cf(x), cf(y)))
+}
+
+#[total]
+fn powf_of(x: S, y: S) -> S {
+    let t1: S;
+    let t2: S;
+    let hx: i32 = x.to_bits().cast_signed();
+    let hy: i32 = y.to_bits().cast_signed();
+    let mut ix: i32 = hx & 0x7fff_ffff;
+    let iy: i32 = hy & 0x7fff_ffff;
+
+    if iy == 0 {
+        return cf(1.0);
+    }
+    if hx == 0x3f80_0000 {
+        return cf(1.0);
+    }
+    if ix > 0x7f80_0000 || iy > 0x7f80_0000 {
+        return x + y;
+    }
+
+    let mut yisint: i32 = 0;
+    if hx < 0 {
+        if iy >= 0x4b80_0000 {
+            yisint = 2;
+        } else if iy >= 0x3f80_0000 {
+            let k: i32 = (iy >> 23).wrapping_sub(0x7f);
+            let j: i32 = iy.wrapping_shr(23i32.wrapping_sub(k).cast_unsigned());
+            if j.wrapping_shl(23i32.wrapping_sub(k).cast_unsigned()) == iy {
+                yisint = 2 - (j & 1);
+            }
+        }
+    }
+
+    if iy == 0x7f80_0000 {
+        if ix == 0x3f80_0000 {
+            return cf(1.0);
+        } else if ix > 0x3f80_0000 {
+            return if hy >= 0 { y } else { cf(0.0) };
+        } else {
+            return if hy >= 0 { cf(0.0) } else { -y };
+        }
+    }
+    if iy == 0x3f80_0000 {
+        return if hy >= 0 { x } else { cf(1.0) / x };
+    }
+    if hy == 0x4000_0000 {
+        return x * x;
+    }
+    if hy == 0x3f00_0000 && hx >= 0 {
+        return x.sqrt();
+    }
+
+    let mut ax: S = x.abs();
+    if ix == 0x7f80_0000 || ix == 0 || ix == 0x3f80_0000 {
+        let mut z: S = ax;
+        if hy < 0 {
+            z = cf(1.0) / z;
+        }
+        if hx < 0 {
+            if (ix.wrapping_sub(0x3f80_0000) | yisint) == 0 {
+                z = (z - z) / (z - z);
+            } else if yisint == 1 {
+                z = -z;
+            }
+        }
+        return z;
+    }
+
+    let mut sn: S = cf(1.0);
+    if hx < 0 {
+        if yisint == 0 {
+            return (x - x) / (x - x);
+        }
+        if yisint == 1 {
+            sn = cf(-1.0);
+        }
+    }
+
+    if iy > 0x4d00_0000 {
+        if ix < 0x3f7f_fff8 {
+            return if hy < 0 { sn * cf(HUGE) * cf(HUGE) } else { sn * cf(TINY) * cf(TINY) };
+        }
+        if ix > 0x3f80_0007 {
+            return if hy > 0 { sn * cf(HUGE) * cf(HUGE) } else { sn * cf(TINY) * cf(TINY) };
+        }
+        let t: S = ax - cf(1.0);
+        let w: S = (t * t) * (cf(0.5) - t * (cf(0.333333333333) - t * cf(0.25)));
+        let u: S = cf(IVLN2_H) * t;
+        let v: S = t * cf(IVLN2_L) - w * cf(IVLN2);
+        t1 = chop(u + v, 0xffff_f000);
+        t2 = v - (t1 - u);
+    } else {
+        let mut n: i32 = 0;
+        if ix < 0x0080_0000 {
+            ax = ax * cf(TWO24);
+            n = n.wrapping_sub(24);
+            ix = ax.to_bits().cast_signed();
+        }
+        n = n.wrapping_add((ix >> 23).wrapping_sub(0x7f));
+        let j: i32 = ix & 0x007f_ffff;
+        let k: usize;
+        ix = j | 0x3f80_0000;
+        if j <= 0x1c_c471 {
+            k = 0;
+        } else if j < 0x5d_b3d7 {
+            k = 1;
+        } else {
+            k = 0;
+            n = n.wrapping_add(1);
+            ix = ix.wrapping_sub(0x0080_0000);
+        }
+        ax = of_bitsf(ix.cast_unsigned());
+
+        let u: S = ax - cf(BP[k]);
+        let v: S = cf(1.0) / (ax + cf(BP[k]));
+        let s: S = u * v;
+        let s_h: S = chop(s, 0xffff_f000);
+        let is: u32 = ((ix.cast_unsigned() >> 1) & 0xffff_f000) | 0x2000_0000;
+        let t_h: S = of_bitsf(is.wrapping_add(0x0040_0000).wrapping_add((k as u32) << 21));
+        let t_l: S = ax - (t_h - cf(BP[k]));
+        let s_l: S = v * ((u - s_h * t_h) - s_h * t_l);
+
+        let s2: S = s * s;
+        let mut r: S = s2 * s2 * (cf(L1) + s2 * (cf(L2) + s2 * (cf(L3) + s2 * (cf(L4) + s2 * (cf(L5) + s2 * cf(L6))))));
+        r = r + s_l * (s_h + s);
+        let s2: S = s_h * s_h;
+        let t_h: S = chop(cf(3.0) + s2 + r, 0xffff_f000);
+        let t_l: S = r - ((t_h - cf(3.0)) - s2);
+        let u: S = s_h * t_h;
+        let v: S = s_l * t_h + t_l * s;
+        let p_h: S = chop(u + v, 0xffff_f000);
+        let p_l: S = v - (p_h - u);
+        let z_h: S = cf(CP_H) * p_h;
+        let z_l: S = cf(CP_L) * p_h + p_l * cf(CP) + cf(DP_L[k]);
+        let t: S = FloatCast::cast(n);
+        t1 = chop(((z_h + z_l) + cf(DP_H[k])) + t, 0xffff_f000);
+        t2 = z_l - (((t1 - t) - cf(DP_H[k])) - z_h);
+    }
+
+    let y1: S = chop(y, 0xffff_f000);
+    let p_l: S = (y - y1) * t1 + y * t2;
+    let mut p_h: S = y1 * t1;
+    let z: S = p_l + p_h;
+    let j: i32 = z.to_bits().cast_signed();
+    if j > 0x4300_0000 {
+        return sn * cf(HUGE) * cf(HUGE);
+    } else if j == 0x4300_0000 {
+        if p_l + cf(OVT) > z - p_h {
+            return sn * cf(HUGE) * cf(HUGE);
+        }
+    } else if (j & 0x7fff_ffff) > 0x4316_0000 {
+        return sn * cf(TINY) * cf(TINY);
+    } else if j.cast_unsigned() == 0xc316_0000 && p_l <= z - p_h {
+        return sn * cf(TINY) * cf(TINY);
+    }
+
+    let i: i32 = j & 0x7fff_ffff;
+    let mut k: i32 = (i >> 23).wrapping_sub(0x7f);
+    let mut n: i32 = 0;
+    if i > 0x3f00_0000 {
+        n = j.wrapping_add(0x0080_0000i32.wrapping_shr(k.wrapping_add(1).cast_unsigned()));
+        k = ((n & 0x7fff_ffff) >> 23).wrapping_sub(0x7f);
+        let t: S = of_bitsf(n.cast_unsigned() & !(0x007f_ffffu32.wrapping_shr(k.cast_unsigned())));
+        n = ((n & 0x007f_ffff) | 0x0080_0000).wrapping_shr(23i32.wrapping_sub(k).cast_unsigned());
+        if j < 0 {
+            n = n.wrapping_neg();
+        }
+        p_h = p_h - t;
+    }
+    let t: S = chop(p_l + p_h, 0xffff_8000);
+    let u: S = t * cf(LG2_H);
+    let v: S = (p_l - (t - p_h)) * cf(LG2) + t * cf(LG2_L);
+    let mut z: S = u + v;
+    let w: S = v - (z - u);
+    let t: S = z * z;
+    let t1: S = z - t * (cf(P1) + t * (cf(P2) + t * (cf(P3) + t * (cf(P4) + t * cf(P5)))));
+    let r: S = (z * t1) / (t1 - cf(2.0)) - (w + z * w);
+    z = cf(1.0) - (r - z);
+    let mut j: i32 = z.to_bits().cast_signed();
+    j = j.wrapping_add(n.wrapping_shl(23));
+    if (j >> 23) <= 0 {
+        z = scalef(z, n);
+    } else {
+        z = of_bitsf(j.cast_unsigned());
+    }
+    sn * z
+}

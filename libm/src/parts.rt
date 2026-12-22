@@ -1,0 +1,239 @@
+// Copyright 2026 The libm-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+//
+// Derived from the Rust crate `libm` 0.2.16 (MIT license), files `frexp.rs`, `frexpf.rs`, `modf.rs`, `modff.rs`,
+// `ilogb.rs`, `ilogbf.rs`, `nextafter.rs`, `nextafterf.rs`.
+// The crate's license, and musl's, are in licenses/libm/LICENSE.txt.
+
+//! frexp, modf, ilogb and nextafter, as the crate's from musl: each reads and sets the fields of the float's bits.
+//! The crate's loops over leading zeros are written with a bound of the word's width, which they never reach.
+
+use core::num::MaybeNan;
+
+use crate::float::{cf, of_bits, of_bitsf, out, outf};
+
+type D = MaybeNan<f64>;
+type S = MaybeNan<f32>;
+
+// frexp of a float that isn't subnormal.
+#[total]
+fn frexp_normal(x: D) -> (D, i32) {
+    let mut y = x.to_bits();
+    let ee = ((y >> 52) & 0x7ff) as i32;
+    if ee == 0 || ee == 0x7ff {
+        return (x, 0);
+    }
+    let e = ee - 0x3fe;
+    y &= 0x800f_ffff_ffff_ffff;
+    y |= 0x3fe0_0000_0000_0000;
+    (of_bits(y), e)
+}
+
+/// x as m times 2^e, with |m| in [1/2, 1).
+#[total]
+pub fn frexp(x: f64) -> (f64, i32) {
+    let x = MaybeNan::new(x);
+    let ee = ((x.to_bits() >> 52) & 0x7ff) as i32;
+    if ee == 0 {
+        if x != MaybeNan::new(0.0) {
+            let (m, e) = frexp_normal(x * of_bits(0x43f0_0000_0000_0000));
+            return (out(m), e.wrapping_sub(64));
+        }
+        return (out(x), 0);
+    }
+    let (m, e) = frexp_normal(x);
+    (out(m), e)
+}
+
+#[total]
+fn frexpf_normal(x: S) -> (S, i32) {
+    let mut y = x.to_bits();
+    let ee = ((y >> 23) & 0xff) as i32;
+    if ee == 0 || ee == 0xff {
+        return (x, 0);
+    }
+    let e = ee - 0x7e;
+    y &= 0x807f_ffff;
+    y |= 0x3f00_0000;
+    (of_bitsf(y), e)
+}
+
+/// x as m times 2^e, with |m| in [1/2, 1).
+#[total]
+pub fn frexpf(x: f32) -> (f32, i32) {
+    let x = cf(x);
+    let ee = ((x.to_bits() >> 23) & 0xff) as i32;
+    if ee == 0 {
+        if x != cf(0.0) {
+            let (m, e) = frexpf_normal(x * of_bitsf(0x5f80_0000));
+            return (outf(m), e.wrapping_sub(64));
+        }
+        return (outf(x), 0);
+    }
+    let (m, e) = frexpf_normal(x);
+    (outf(m), e)
+}
+
+/// The fraction and the whole part of x, both with the sign of x.
+#[total]
+pub fn modf(x: f64) -> (f64, f64) {
+    let x = MaybeNan::new(x);
+    let mut u = x.to_bits();
+    let e = (((u >> 52) & 0x7ff) as i32) - 0x3ff;
+    if e >= 52 {
+        if e == 0x400 && (u << 12) != 0 {
+            return (out(x), out(x));
+        }
+        u &= 1 << 63;
+        return (out(of_bits(u)), out(x));
+    }
+    if e < 0 {
+        u &= 1 << 63;
+        return (out(x), out(of_bits(u)));
+    }
+    let mask: u64 = (0xffff_ffff_ffff_ffff >> 12) >> (e as u32);
+    if (u & mask) == 0 {
+        u &= 1 << 63;
+        return (out(of_bits(u)), out(x));
+    }
+    u &= !mask;
+    let rv2 = of_bits(u);
+    (out(x - rv2), out(rv2))
+}
+
+/// The fraction and the whole part of x, both with the sign of x.
+#[total]
+pub fn modff(x: f32) -> (f32, f32) {
+    let x = cf(x);
+    let mut u = x.to_bits();
+    let e = (((u >> 23) & 0xff) as i32) - 0x7f;
+    if e >= 23 {
+        if e == 0x80 && (u << 9) != 0 {
+            return (outf(x), outf(x));
+        }
+        u &= 0x8000_0000;
+        return (outf(of_bitsf(u)), outf(x));
+    }
+    if e < 0 {
+        u &= 0x8000_0000;
+        return (outf(x), outf(of_bitsf(u)));
+    }
+    let mask: u32 = 0x007f_ffff >> (e as u32);
+    if (u & mask) == 0 {
+        u &= 0x8000_0000;
+        return (outf(of_bitsf(u)), outf(x));
+    }
+    u &= !mask;
+    let rv2 = of_bitsf(u);
+    (outf(x - rv2), outf(rv2))
+}
+
+const FP_ILOGBNAN: i32 = -1 - 0x7fff_ffff;
+
+/// The exponent of x, as an integer: i32::MIN for 0 and NaN, i32::MAX for infinities.
+#[total]
+pub fn ilogb(x: f64) -> i32 {
+    let mut i: u64 = x.to_bits();
+    let e = ((i >> 52) & 0x7ff) as i32;
+    if e == 0 {
+        i <<= 12;
+        if i == 0 {
+            return FP_ILOGBNAN;
+        }
+        let mut e: i32 = -0x3ff;
+        for _step in 0..64 {
+            if (i >> 63) != 0 {
+                break;
+            }
+            e = e.wrapping_sub(1);
+            i <<= 1;
+        }
+        e
+    } else if e == 0x7ff {
+        if (i << 12) != 0 { FP_ILOGBNAN } else { 0x7fff_ffff }
+    } else {
+        e - 0x3ff
+    }
+}
+
+/// The exponent of x, as an integer: i32::MIN for 0 and NaN, i32::MAX for infinities.
+#[total]
+pub fn ilogbf(x: f32) -> i32 {
+    let mut i: u32 = x.to_bits();
+    let e = ((i >> 23) & 0xff) as i32;
+    if e == 0 {
+        i <<= 9;
+        if i == 0 {
+            return FP_ILOGBNAN;
+        }
+        let mut e: i32 = -0x7f;
+        for _step in 0..32 {
+            if (i >> 31) != 0 {
+                break;
+            }
+            e = e.wrapping_sub(1);
+            i <<= 1;
+        }
+        e
+    } else if e == 0xff {
+        if (i << 9) != 0 { FP_ILOGBNAN } else { 0x7fff_ffff }
+    } else {
+        e - 0x7f
+    }
+}
+
+/// The float next to x in the direction of y.
+#[total]
+pub fn nextafter(x: f64, y: f64) -> f64 {
+    let x = MaybeNan::new(x);
+    let y = MaybeNan::new(y);
+    if x.is_nan() || y.is_nan() {
+        return out(x + y);
+    }
+    let mut ux_i = x.to_bits();
+    let uy_i = y.to_bits();
+    if ux_i == uy_i {
+        return out(y);
+    }
+    let ax = ux_i & 0x7fff_ffff_ffff_ffff;
+    let ay = uy_i & 0x7fff_ffff_ffff_ffff;
+    if ax == 0 {
+        if ay == 0 {
+            return out(y);
+        }
+        ux_i = (uy_i & (1 << 63)) | 1;
+    } else if ax > ay || ((ux_i ^ uy_i) & (1 << 63)) != 0 {
+        ux_i = ux_i.wrapping_sub(1);
+    } else {
+        ux_i = ux_i.wrapping_add(1);
+    }
+    out(of_bits(ux_i))
+}
+
+/// The float next to x in the direction of y.
+#[total]
+pub fn nextafterf(x: f32, y: f32) -> f32 {
+    let x = cf(x);
+    let y = cf(y);
+    if x.is_nan() || y.is_nan() {
+        return outf(x + y);
+    }
+    let mut ux_i = x.to_bits();
+    let uy_i = y.to_bits();
+    if ux_i == uy_i {
+        return outf(y);
+    }
+    let ax = ux_i & 0x7fff_ffff;
+    let ay = uy_i & 0x7fff_ffff;
+    if ax == 0 {
+        if ay == 0 {
+            return outf(y);
+        }
+        ux_i = (uy_i & 0x8000_0000) | 1;
+    } else if ax > ay || ((ux_i ^ uy_i) & 0x8000_0000) != 0 {
+        ux_i = ux_i.wrapping_sub(1);
+    } else {
+        ux_i = ux_i.wrapping_add(1);
+    }
+    outf(of_bitsf(ux_i))
+}

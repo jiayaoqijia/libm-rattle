@@ -1,0 +1,96 @@
+// Copyright 2026 The libm-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! x times 2^n, as the crate's generic `scalbn`: in at most three multiplications, so that each power of two is a
+//! float.
+
+use core::num::MaybeNan;
+
+use crate::float::{of_bits, of_bitsf, out, outf};
+
+#[total]
+pub(crate) fn scale(x: MaybeNan<f64>, n: i32) -> MaybeNan<f64> {
+    let mut x = x;
+    let mut n = n;
+    if n > 1023 {
+        x = x * of_bits(0x7fe0_0000_0000_0000);
+        n -= 1023;
+        if n > 1023 {
+            x = x * of_bits(0x7fe0_0000_0000_0000);
+            n -= 1023;
+            if n > 1023 {
+                n = 1023;
+            }
+        }
+    } else if n < -1022 {
+        // 2^-1022 times 2^53
+        let mul = of_bits(0x0010_0000_0000_0000) * of_bits(0x4340_0000_0000_0000);
+        x = x * mul;
+        n += 969;
+        if n < -1022 {
+            x = x * mul;
+            n += 969;
+            if n < -1022 {
+                n = -1022;
+            }
+        }
+    }
+    x * of_bits(((1023 + n) as u64) << 52)
+}
+
+#[total]
+pub(crate) fn scalef(x: MaybeNan<f32>, n: i32) -> MaybeNan<f32> {
+    let mut x = x;
+    let mut n = n;
+    if n > 127 {
+        x = x * of_bitsf(0x7f00_0000);
+        n -= 127;
+        if n > 127 {
+            x = x * of_bitsf(0x7f00_0000);
+            n -= 127;
+            if n > 127 {
+                n = 127;
+            }
+        }
+    } else if n < -126 {
+        // 2^-126 times 2^24
+        let mul = of_bitsf(0x0080_0000) * of_bitsf(0x4b80_0000);
+        x = x * mul;
+        n += 102;
+        if n < -126 {
+            x = x * mul;
+            n += 102;
+            if n < -126 {
+                n = -126;
+            }
+        }
+    }
+    x * of_bitsf(((127 + n) as u32) << 23)
+}
+
+/// x times 2^n.
+#[total]
+pub fn scalbn(x: f64, n: i32) -> f64 {
+    out(scale(MaybeNan::new(x), n))
+}
+
+#[total]
+pub fn scalbnf(x: f32, n: i32) -> f32 {
+    outf(scale_f(x, n))
+}
+
+#[total]
+fn scale_f(x: f32, n: i32) -> MaybeNan<f32> {
+    scalef(MaybeNan::<f32>::new(x), n)
+}
+
+/// The same as `scalbn`.
+#[total]
+pub fn ldexp(x: f64, n: i32) -> f64 {
+    scalbn(x, n)
+}
+
+#[total]
+pub fn ldexpf(x: f32, n: i32) -> f32 {
+    scalbnf(x, n)
+}

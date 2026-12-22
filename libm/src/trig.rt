@@ -1,0 +1,357 @@
+// Copyright 2026 The libm-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+//
+// Derived from the Rust crate `libm` 0.2.16 (MIT license), files `k_sin.rs`, `k_cos.rs`, `k_tan.rs`, `rem_pio2.rs`,
+// `sin.rs`, `cos.rs`, `tan.rs`, `sincos.rs`.
+// Their origin is the mathematics of FreeBSD (msun), by way of musl.
+// Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+// Copyright 2004 Sun Microsystems, Inc. All Rights Reserved.
+// Permission to use, copy, modify, and distribute this software is freely granted, provided that this notice is
+// preserved.
+
+//! sin, cos and tan, as the crate's from FreeBSD: x reduced by pi/2 to [-pi/4, pi/4], and a polynomial there.
+
+use core::num::MaybeNan;
+use core::num::casts::FloatCast;
+
+use crate::float::{c, of_bits, out};
+use crate::reduce_large::rem_pio2_large;
+
+const S1: f64 = -1.66666666666666324348e-01;
+const S2: f64 = 8.33333333332248946124e-03;
+const S3: f64 = -1.98412698298579493134e-04;
+const S4: f64 = 2.75573137070700676789e-06;
+const S5: f64 = -2.50507602534068634195e-08;
+const S6: f64 = 1.58969099521155010221e-10;
+
+#[total]
+pub(crate) fn k_sin(x: MaybeNan<f64>, y: MaybeNan<f64>, iy: i32) -> MaybeNan<f64> {
+    let z = x * x;
+    let w = z * z;
+    let r = c(S2) + z * (c(S3) + z * c(S4)) + z * w * (c(S5) + z * c(S6));
+    let v = z * x;
+    if iy == 0 {
+        x + v * (c(S1) + z * r)
+    } else {
+        x - ((z * (c(0.5) * y - v * r) - y) - v * c(S1))
+    }
+}
+
+const C1: f64 = 4.16666666666666019037e-02;
+const C2: f64 = -1.38888888888741095749e-03;
+const C3: f64 = 2.48015872894767294178e-05;
+const C4: f64 = -2.75573143513906633035e-07;
+const C5: f64 = 2.08757232129817482790e-09;
+const C6: f64 = -1.13596475577881948265e-11;
+
+#[total]
+pub(crate) fn k_cos(x: MaybeNan<f64>, y: MaybeNan<f64>) -> MaybeNan<f64> {
+    let z = x * x;
+    let w = z * z;
+    let r = z * (c(C1) + z * (c(C2) + z * c(C3))) + w * w * (c(C4) + z * (c(C5) + z * c(C6)));
+    let hz = c(0.5) * z;
+    let w = c(1.0) - hz;
+    w + (((c(1.0) - w) - hz) + (z * r - x * y))
+}
+
+const T: [f64; 13] = [
+    3.33333333333334091986e-01,
+    1.33333333333201242699e-01,
+    5.39682539762260521377e-02,
+    2.18694882948595424599e-02,
+    8.86323982359930005737e-03,
+    3.59207910759131235356e-03,
+    1.45620945432529025516e-03,
+    5.88041240820264096874e-04,
+    2.46463134818469906812e-04,
+    7.81794442939557092300e-05,
+    7.14072491382608190305e-05,
+    -1.85586374855275456654e-05,
+    2.59073051863633712884e-05,
+];
+const PIO4: f64 = 7.85398163397448278999e-01;
+const PIO4_LO: f64 = 3.06161699786838301793e-17;
+
+#[total]
+fn zero_low_word(x: MaybeNan<f64>) -> MaybeNan<f64> {
+    of_bits(x.to_bits() & 0xffff_ffff_0000_0000)
+}
+
+#[total]
+pub(crate) fn k_tan(x0: MaybeNan<f64>, y0: MaybeNan<f64>, odd: i32) -> MaybeNan<f64> {
+    let mut x = x0;
+    let mut y = y0;
+    let hx = (x.to_bits() >> 32) as u32;
+    let big = (hx & 0x7fff_ffff) >= 0x3fe5_9428;
+    if big {
+        let sign = hx >> 31;
+        if sign != 0 {
+            x = -x;
+            y = -y;
+        }
+        x = (c(PIO4) - x) + (c(PIO4_LO) - y);
+        y = c(0.0);
+    }
+    let z = x * x;
+    let w = z * z;
+    let r = c(T[1]) + w * (c(T[3]) + w * (c(T[5]) + w * (c(T[7]) + w * (c(T[9]) + w * c(T[11])))));
+    let v = z * (c(T[2]) + w * (c(T[4]) + w * (c(T[6]) + w * (c(T[8]) + w * (c(T[10]) + w * c(T[12]))))));
+    let s = z * x;
+    let r = y + z * (s * (r + v) + y) + s * c(T[0]);
+    let w = x + r;
+    if big {
+        let sign = hx >> 31;
+        let oddf: MaybeNan<f64> = FloatCast::cast(odd);
+        let s = c(1.0) - c(2.0) * oddf;
+        let v = s - c(2.0) * (x + (r - w * w / (w + s)));
+        return if sign != 0 { -v } else { v };
+    }
+    if odd == 0 {
+        return w;
+    }
+    let w0 = zero_low_word(w);
+    let v = r - (w0 - x);
+    let a = c(-1.0) / w;
+    let a0 = zero_low_word(a);
+    a0 + a * (c(1.0) + a0 * w0 + a0 * v)
+}
+
+const TO_INT: f64 = 6755399441055744.0;
+const INV_PIO2: f64 = 6.36619772367581382433e-01;
+const PIO2_1: f64 = 1.57079632673412561417e+00;
+const PIO2_1T: f64 = 6.07710050650619224932e-11;
+const PIO2_2: f64 = 6.07710050630396597660e-11;
+const PIO2_2T: f64 = 2.02226624879595063154e-21;
+const PIO2_3: f64 = 2.02226624871116645580e-21;
+const PIO2_3T: f64 = 8.47842766036889956997e-32;
+
+#[total]
+fn medium(x: MaybeNan<f64>, ix: u32) -> (i32, MaybeNan<f64>, MaybeNan<f64>) {
+    let tmp = x * c(INV_PIO2) + c(TO_INT);
+    let f_n = tmp - c(TO_INT);
+    let n: i32 = FloatCast::cast(f_n);
+    let mut r = x - f_n * c(PIO2_1);
+    let mut w = f_n * c(PIO2_1T);
+    let mut y0 = r - w;
+    let ui = y0.to_bits();
+    let ey = ((ui >> 52) as i32) & 0x7ff;
+    let ex = (ix >> 20) as i32;
+    if ex - ey > 16 {
+        let t = r;
+        w = f_n * c(PIO2_2);
+        r = t - w;
+        w = f_n * c(PIO2_2T) - ((t - r) - w);
+        y0 = r - w;
+        let ey = ((y0.to_bits() >> 52) as i32) & 0x7ff;
+        if ex - ey > 49 {
+            let t = r;
+            w = f_n * c(PIO2_3);
+            r = t - w;
+            w = f_n * c(PIO2_3T) - ((t - r) - w);
+            y0 = r - w;
+        }
+    }
+    let y1 = (r - y0) - w;
+    (n, y0, y1)
+}
+
+#[total]
+fn near(x: MaybeNan<f64>, k: i32, sign: i32) -> (i32, MaybeNan<f64>, MaybeNan<f64>) {
+    let kf: MaybeNan<f64> = FloatCast::cast(k);
+    if sign == 0 {
+        let z = x - kf * c(PIO2_1);
+        let y0 = z - kf * c(PIO2_1T);
+        let y1 = (z - y0) - kf * c(PIO2_1T);
+        (k, y0, y1)
+    } else {
+        let z = x + kf * c(PIO2_1);
+        let y0 = z + kf * c(PIO2_1T);
+        let y1 = (z - y0) + kf * c(PIO2_1T);
+        (k.wrapping_neg(), y0, y1)
+    }
+}
+
+/// n and the remainder y0 + y1 of x by pi/2, for |x| above about pi/4.
+#[total]
+pub(crate) fn rem_pio2(x: MaybeNan<f64>) -> (i32, MaybeNan<f64>, MaybeNan<f64>) {
+    let x1p24 = of_bits(0x4170_0000_0000_0000);
+    let sign: i32 = (x.to_bits() >> 63) as i32;
+    let ix: u32 = ((x.to_bits() >> 32) as u32) & 0x7fff_ffff;
+
+    if ix <= 0x400f_6a7a {
+        if (ix & 0xf_ffff) == 0x9_21fb {
+            return medium(x, ix);
+        }
+        if ix <= 0x4002_d97c {
+            return near(x, 1, sign);
+        }
+        return near(x, 2, sign);
+    }
+    if ix <= 0x401c_463b {
+        if ix <= 0x4015_fdbc {
+            if ix == 0x4012_d97c {
+                return medium(x, ix);
+            }
+            return near(x, 3, sign);
+        }
+        if ix == 0x4019_21fb {
+            return medium(x, ix);
+        }
+        return near(x, 4, sign);
+    }
+    if ix < 0x4139_21fb {
+        return medium(x, ix);
+    }
+    if ix >= 0x7ff0_0000 {
+        let y0 = x - x;
+        return (0, y0, y0);
+    }
+
+    let mut ui = x.to_bits();
+    ui &= 0xffff_ffff_ffff_ffff >> 12;
+    ui |= (0x3ff + 23) << 52;
+    let mut z = of_bits(ui);
+    let mut tx: [MaybeNan<f64>; 3] = [c(0.0); 3];
+    for i in 0..2 {
+        let k: i32 = FloatCast::cast(z);
+        let kf: MaybeNan<f64> = FloatCast::cast(k);
+        tx[i] = kf;
+        z = (z - tx[i]) * x1p24;
+    }
+    tx[2] = z;
+    let mut i: usize = 2;
+    if tx[2] == c(0.0) {
+        i = 1;
+        if tx[1] == c(0.0) {
+            i = 0;
+        }
+    }
+    let e0: i32 = ((ix as i32) >> 20) - (0x3ff + 23);
+    let (n, y0, y1) = rem_pio2_large(&tx, i + 1, e0, 1);
+    if sign != 0 {
+        return (n.wrapping_neg(), -y0, -y1);
+    }
+    (n, y0, y1)
+}
+
+/// The sine.
+#[total]
+pub fn sin(x: f64) -> f64 {
+    out(sin_of(MaybeNan::new(x)))
+}
+
+#[total]
+fn sin_of(x: MaybeNan<f64>) -> MaybeNan<f64> {
+    let ix = ((x.to_bits() >> 32) as u32) & 0x7fff_ffff;
+    if ix <= 0x3fe9_21fb {
+        if ix < 0x3e50_0000 {
+            return x;
+        }
+        return k_sin(x, c(0.0), 0);
+    }
+    if ix >= 0x7ff0_0000 {
+        return x - x;
+    }
+    let (n, y0, y1) = rem_pio2(x);
+    let m = n & 3;
+    if m == 0 {
+        k_sin(y0, y1, 1)
+    } else if m == 1 {
+        k_cos(y0, y1)
+    } else if m == 2 {
+        -k_sin(y0, y1, 1)
+    } else {
+        -k_cos(y0, y1)
+    }
+}
+
+/// The cosine.
+#[total]
+pub fn cos(x: f64) -> f64 {
+    out(cos_of(MaybeNan::new(x)))
+}
+
+#[total]
+fn cos_of(x: MaybeNan<f64>) -> MaybeNan<f64> {
+    let ix = ((x.to_bits() >> 32) as u32) & 0x7fff_ffff;
+    if ix <= 0x3fe9_21fb {
+        if ix < 0x3e46_a09e {
+            let k: i32 = FloatCast::cast(x);
+            if k == 0 {
+                return c(1.0);
+            }
+        }
+        return k_cos(x, c(0.0));
+    }
+    if ix >= 0x7ff0_0000 {
+        return x - x;
+    }
+    let (n, y0, y1) = rem_pio2(x);
+    let m = n & 3;
+    if m == 0 {
+        k_cos(y0, y1)
+    } else if m == 1 {
+        -k_sin(y0, y1, 1)
+    } else if m == 2 {
+        -k_cos(y0, y1)
+    } else {
+        k_sin(y0, y1, 1)
+    }
+}
+
+/// The tangent.
+#[total]
+pub fn tan(x: f64) -> f64 {
+    out(tan_of(MaybeNan::new(x)))
+}
+
+#[total]
+fn tan_of(x: MaybeNan<f64>) -> MaybeNan<f64> {
+    let ix = ((x.to_bits() >> 32) as u32) & 0x7fff_ffff;
+    if ix <= 0x3fe9_21fb {
+        if ix < 0x3e40_0000 {
+            return x;
+        }
+        return k_tan(x, c(0.0), 0);
+    }
+    if ix >= 0x7ff0_0000 {
+        return x - x;
+    }
+    let (n, y0, y1) = rem_pio2(x);
+    k_tan(y0, y1, n & 1)
+}
+
+/// The sine and the cosine.
+#[total]
+pub fn sincos(x: f64) -> (f64, f64) {
+    let (s, k) = sincos_of(MaybeNan::new(x));
+    (out(s), out(k))
+}
+
+#[total]
+fn sincos_of(x: MaybeNan<f64>) -> (MaybeNan<f64>, MaybeNan<f64>) {
+    let ix = ((x.to_bits() >> 32) as u32) & 0x7fff_ffff;
+    if ix <= 0x3fe9_21fb {
+        if ix < 0x3e46_a09e {
+            return (x, c(1.0));
+        }
+        return (k_sin(x, c(0.0), 0), k_cos(x, c(0.0)));
+    }
+    if ix >= 0x7ff0_0000 {
+        let rv = x - x;
+        return (rv, rv);
+    }
+    let (n, y0, y1) = rem_pio2(x);
+    let s = k_sin(y0, y1, 1);
+    let k = k_cos(y0, y1);
+    let m = n & 3;
+    if m == 0 {
+        (s, k)
+    } else if m == 1 {
+        (k, -s)
+    } else if m == 2 {
+        (-s, -k)
+    } else {
+        (-k, s)
+    }
+}

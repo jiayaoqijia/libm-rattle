@@ -1,0 +1,327 @@
+// Copyright 2026 The libm-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+//
+// Derived from the Rust crate `libm` 0.2.16 (MIT license), files `log2.rs`, `log2f.rs`, `log10.rs`, `log10f.rs`,
+// `log1p.rs`, `log1pf.rs`.
+// Their origin is the mathematics of FreeBSD (msun), by way of musl.
+// Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+// Permission to use, copy, modify, and distribute this software is freely granted, provided that this notice is
+// preserved.
+
+//! log2, log10 and log1p, as the crate's from FreeBSD: x as 2^k (1 + f) with sqrt(2)/2 <= 1 + f < sqrt(2), and the
+//! series of log(1 + f) in s = f/(2 + f), with the high part split off where the crate splits it.
+
+use core::num::MaybeNan;
+use core::num::casts::FloatCast;
+
+use crate::float::{c, cf, of_bits, of_bitsf, out, outf};
+
+type D = MaybeNan<f64>;
+type S = MaybeNan<f32>;
+
+const LG1: f64 = 6.666666666666735130e-01;
+const LG2: f64 = 3.999999999940941908e-01;
+const LG3: f64 = 2.857142874366239149e-01;
+const LG4: f64 = 2.222219843214978396e-01;
+const LG5: f64 = 1.818357216161805012e-01;
+const LG6: f64 = 1.531383769920937332e-01;
+const LG7: f64 = 1.479819860511658591e-01;
+
+const LG1F: f32 = 0.66666662693;
+const LG2F: f32 = 0.40000972152;
+const LG3F: f32 = 0.28498786688;
+const LG4F: f32 = 0.24279078841;
+
+const IVLN2HI: f64 = 1.44269504072144627571e+00;
+const IVLN2LO: f64 = 1.67517131648865118353e-10;
+const IVLN2HIF: f32 = 1.4428710938e+00;
+const IVLN2LOF: f32 = -1.7605285393e-04;
+
+const IVLN10HI: f64 = 4.34294481878168880939e-01;
+const IVLN10LO: f64 = 2.50829467116452752298e-11;
+const LOG10_2HI: f64 = 3.01029995663611771306e-01;
+const LOG10_2LO: f64 = 3.69423907715893078616e-13;
+const IVLN10HIF: f32 = 4.3432617188e-01;
+const IVLN10LOF: f32 = -3.1689971365e-05;
+const LOG10_2HIF: f32 = 3.0102920532e-01;
+const LOG10_2LOF: f32 = 7.9034151668e-07;
+
+const LN2_HI: f64 = 6.93147180369123816490e-01;
+const LN2_LO: f64 = 1.90821492927058770002e-10;
+const LN2_HIF: f32 = 6.9313812256e-01;
+const LN2_LOF: f32 = 9.0580006145e-06;
+
+// The reduction that log2 and log10 share: k, f, hfsq, s, r, and hi and lo of f - hfsq; or the value at once.
+#[total]
+fn reduce(x0: D) -> Result<(i32, D, D, D, D, D, D), D> {
+    let x1p54 = of_bits(0x4350_0000_0000_0000);
+    let mut x = x0;
+    let mut ui: u64 = x.to_bits();
+    let mut hx: u32 = (ui >> 32) as u32;
+    let mut k: i32 = 0;
+    if hx < 0x0010_0000 || (hx >> 31) > 0 {
+        if ui.wrapping_shl(1) == 0 {
+            return Err(c(-1.0) / (x * x));
+        }
+        if (hx >> 31) > 0 {
+            return Err((x - x) / c(0.0));
+        }
+        k = k.wrapping_sub(54);
+        x = x * x1p54;
+        ui = x.to_bits();
+        hx = (ui >> 32) as u32;
+    } else if hx >= 0x7ff0_0000 {
+        return Err(x);
+    } else if hx == 0x3ff0_0000 && ui.wrapping_shl(32) == 0 {
+        return Err(c(0.0));
+    }
+    hx = hx.wrapping_add(0x3ff0_0000 - 0x3fe6_a09e);
+    k = k.wrapping_add((hx >> 20).cast_signed().wrapping_sub(0x3ff));
+    hx = (hx & 0x000f_ffff).wrapping_add(0x3fe6_a09e);
+    ui = ((hx as u64) << 32) | (ui & 0xffff_ffff);
+    x = of_bits(ui);
+    let f = x - c(1.0);
+    let hfsq = c(0.5) * f * f;
+    let s = f / (c(2.0) + f);
+    let z = s * s;
+    let w = z * z;
+    let t1 = w * (c(LG2) + w * (c(LG4) + w * c(LG6)));
+    let t2 = z * (c(LG1) + w * (c(LG3) + w * (c(LG5) + w * c(LG7))));
+    let r = t2 + t1;
+    let hi = of_bits((f - hfsq).to_bits() & 0xffff_ffff_0000_0000);
+    let lo = f - hi - hfsq + s * (hfsq + r);
+    Ok((k, f, hfsq, s, r, hi, lo))
+}
+
+/// The logarithm to base 2.
+#[total]
+pub fn log2(x: f64) -> f64 {
+    out(log2_of(MaybeNan::new(x)))
+}
+
+#[total]
+fn log2_of(x: D) -> D {
+    match reduce(x) {
+        Err(v) => v,
+        Ok((k, _f, _hfsq, _s, _r, hi, lo)) => {
+            let mut val_hi = hi * c(IVLN2HI);
+            let mut val_lo = (lo + hi) * c(IVLN2LO) + lo * c(IVLN2HI);
+            let y: D = FloatCast::cast(k);
+            let w = y + val_hi;
+            val_lo = val_lo + ((y - w) + val_hi);
+            val_hi = w;
+            val_lo + val_hi
+        }
+    }
+}
+
+/// The logarithm to base 10.
+#[total]
+pub fn log10(x: f64) -> f64 {
+    out(log10_of(MaybeNan::new(x)))
+}
+
+#[total]
+fn log10_of(x: D) -> D {
+    match reduce(x) {
+        Err(v) => v,
+        Ok((k, _f, _hfsq, _s, _r, hi, lo)) => {
+            let mut val_hi = hi * c(IVLN10HI);
+            let dk: D = FloatCast::cast(k);
+            let y = dk * c(LOG10_2HI);
+            let mut val_lo = dk * c(LOG10_2LO) + (lo + hi) * c(IVLN10LO) + lo * c(IVLN10HI);
+            let w = y + val_hi;
+            val_lo = val_lo + ((y - w) + val_hi);
+            val_hi = w;
+            val_lo + val_hi
+        }
+    }
+}
+
+// The same for f32: k, hi and lo; or the value at once.
+#[total]
+fn reducef(x0: S) -> Result<(i32, S, S), S> {
+    let x1p25f = of_bitsf(0x4c00_0000);
+    let mut x = x0;
+    let mut ix: u32 = x.to_bits();
+    let mut k: i32 = 0;
+    if ix < 0x0080_0000 || (ix >> 31) > 0 {
+        if ix.wrapping_shl(1) == 0 {
+            return Err(cf(-1.0) / (x * x));
+        }
+        if (ix >> 31) > 0 {
+            return Err((x - x) / cf(0.0));
+        }
+        k = k.wrapping_sub(25);
+        x = x * x1p25f;
+        ix = x.to_bits();
+    } else if ix >= 0x7f80_0000 {
+        return Err(x);
+    } else if ix == 0x3f80_0000 {
+        return Err(cf(0.0));
+    }
+    ix = ix.wrapping_add(0x3f80_0000 - 0x3f35_04f3);
+    k = k.wrapping_add((ix >> 23).cast_signed().wrapping_sub(0x7f));
+    ix = (ix & 0x007f_ffff).wrapping_add(0x3f35_04f3);
+    x = of_bitsf(ix);
+    let f = x - cf(1.0);
+    let s = f / (cf(2.0) + f);
+    let z = s * s;
+    let w = z * z;
+    let t1 = w * (cf(LG2F) + w * cf(LG4F));
+    let t2 = z * (cf(LG1F) + w * cf(LG3F));
+    let r = t2 + t1;
+    let hfsq = cf(0.5) * f * f;
+    let hi = of_bitsf((f - hfsq).to_bits() & 0xffff_f000);
+    let lo = f - hi - hfsq + s * (hfsq + r);
+    Ok((k, hi, lo))
+}
+
+/// The logarithm to base 2.
+#[total]
+pub fn log2f(x: f32) -> f32 {
+    outf(log2f_of(cf(x)))
+}
+
+#[total]
+fn log2f_of(x: S) -> S {
+    match reducef(x) {
+        Err(v) => v,
+        Ok((k, hi, lo)) => {
+            let kf: S = FloatCast::cast(k);
+            (lo + hi) * cf(IVLN2LOF) + lo * cf(IVLN2HIF) + hi * cf(IVLN2HIF) + kf
+        }
+    }
+}
+
+/// The logarithm to base 10.
+#[total]
+pub fn log10f(x: f32) -> f32 {
+    outf(log10f_of(cf(x)))
+}
+
+#[total]
+fn log10f_of(x: S) -> S {
+    match reducef(x) {
+        Err(v) => v,
+        Ok((k, hi, lo)) => {
+            let dk: S = FloatCast::cast(k);
+            dk * cf(LOG10_2LOF) + (lo + hi) * cf(IVLN10LOF) + lo * cf(IVLN10HIF) + hi * cf(IVLN10HIF)
+                + dk * cf(LOG10_2HIF)
+        }
+    }
+}
+
+/// log(1 + x), exact also where x is small.
+#[total]
+pub fn log1p(x: f64) -> f64 {
+    out(log1p_of(MaybeNan::new(x)))
+}
+
+#[total]
+fn log1p_of(x: D) -> D {
+    let mut ui: u64 = x.to_bits();
+    let mut f: D = c(0.0);
+    let mut cc: D = c(0.0);
+    let hx: u32 = (ui >> 32) as u32;
+    let mut k: i32 = 1;
+    if hx < 0x3fda_827a || (hx >> 31) > 0 {
+        if hx >= 0xbff0_0000 {
+            if x == c(-1.0) {
+                return x / c(0.0);
+            }
+            return (x - x) / c(0.0);
+        }
+        if hx.wrapping_shl(1) < 0x3ca0_0000u32.wrapping_shl(1) {
+            return x;
+        }
+        if hx <= 0xbfd2_bec4 {
+            k = 0;
+            cc = c(0.0);
+            f = x;
+        }
+    } else if hx >= 0x7ff0_0000 {
+        return x;
+    }
+    if k > 0 {
+        ui = (c(1.0) + x).to_bits();
+        let mut hu: u32 = (ui >> 32) as u32;
+        hu = hu.wrapping_add(0x3ff0_0000 - 0x3fe6_a09e);
+        k = (hu >> 20).cast_signed().wrapping_sub(0x3ff);
+        if k < 54 {
+            cc = if k >= 2 { c(1.0) - (of_bits(ui) - x) } else { x - (of_bits(ui) - c(1.0)) };
+            cc = cc / of_bits(ui);
+        } else {
+            cc = c(0.0);
+        }
+        hu = (hu & 0x000f_ffff).wrapping_add(0x3fe6_a09e);
+        ui = ((hu as u64) << 32) | (ui & 0xffff_ffff);
+        f = of_bits(ui) - c(1.0);
+    }
+    let hfsq = c(0.5) * f * f;
+    let s = f / (c(2.0) + f);
+    let z = s * s;
+    let w = z * z;
+    let t1 = w * (c(LG2) + w * (c(LG4) + w * c(LG6)));
+    let t2 = z * (c(LG1) + w * (c(LG3) + w * (c(LG5) + w * c(LG7))));
+    let r = t2 + t1;
+    let dk: D = FloatCast::cast(k);
+    s * (hfsq + r) + (dk * c(LN2_LO) + cc) - hfsq + f + dk * c(LN2_HI)
+}
+
+/// log(1 + x), exact also where x is small.
+#[total]
+pub fn log1pf(x: f32) -> f32 {
+    outf(log1pf_of(cf(x)))
+}
+
+#[total]
+fn log1pf_of(x: S) -> S {
+    let mut ui: u32 = x.to_bits();
+    let mut f: S = cf(0.0);
+    let mut cc: S = cf(0.0);
+    let ix: u32 = ui;
+    let mut k: i32 = 1;
+    if ix < 0x3ed4_13d0 || (ix >> 31) > 0 {
+        if ix >= 0xbf80_0000 {
+            if x == cf(-1.0) {
+                return x / cf(0.0);
+            }
+            return (x - x) / cf(0.0);
+        }
+        if ix.wrapping_shl(1) < 0x3380_0000u32.wrapping_shl(1) {
+            return x;
+        }
+        if ix <= 0xbe95_f619 {
+            k = 0;
+            cc = cf(0.0);
+            f = x;
+        }
+    } else if ix >= 0x7f80_0000 {
+        return x;
+    }
+    if k > 0 {
+        ui = (cf(1.0) + x).to_bits();
+        let mut iu: u32 = ui;
+        iu = iu.wrapping_add(0x3f80_0000 - 0x3f35_04f3);
+        k = (iu >> 23).cast_signed().wrapping_sub(0x7f);
+        if k < 25 {
+            cc = if k >= 2 { cf(1.0) - (of_bitsf(ui) - x) } else { x - (of_bitsf(ui) - cf(1.0)) };
+            cc = cc / of_bitsf(ui);
+        } else {
+            cc = cf(0.0);
+        }
+        iu = (iu & 0x007f_ffff).wrapping_add(0x3f35_04f3);
+        ui = iu;
+        f = of_bitsf(ui) - cf(1.0);
+    }
+    let s = f / (cf(2.0) + f);
+    let z = s * s;
+    let w = z * z;
+    let t1 = w * (cf(LG2F) + w * cf(LG4F));
+    let t2 = z * (cf(LG1F) + w * cf(LG3F));
+    let r = t2 + t1;
+    let hfsq = cf(0.5) * f * f;
+    let dk: S = FloatCast::cast(k);
+    s * (hfsq + r) + (dk * cf(LN2_LOF) + cc) - hfsq + f + dk * cf(LN2_HIF)
+}

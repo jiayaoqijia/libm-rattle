@@ -1,0 +1,294 @@
+// Copyright 2026 The libm-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+//
+// Derived from the Rust crate `libm` 0.2.16 (MIT license), files `hypot.rs`, `hypotf.rs`, `cbrt.rs`, `cbrtf.rs`.
+// Their origin is the mathematics of FreeBSD (msun) by way of musl, and CORE-MATH for `cbrt`.
+// Copyright (c) 2021-2022 Alexei Sibidanov.
+// Under the MIT license, whose text is in licenses/libm/LICENSE.txt.
+// Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+// Permission to use, copy, modify, and distribute this software is freely granted, provided that this notice is
+// preserved.
+
+//! hypot and cbrt, and their f32 forms, as the crate's: hypot from musl, with the squares split exactly into two
+//! floats; cbrt from CORE-MATH, a polynomial and two Newton steps with fused multiply-adds, correctly rounded; cbrtf
+//! from FreeBSD, two Newton steps in f64. Each step is the crate's operation, in the same order.
+
+use core::num::MaybeNan;
+use core::num::casts::FloatCast;
+
+use crate::float::{c, cf, of_bits, of_bitsf, out, outf};
+
+type D = MaybeNan<f64>;
+type S = MaybeNan<f32>;
+
+#[total]
+fn narrow(x: D) -> S {
+    FloatCast::cast(x)
+}
+
+#[total]
+fn widen(x: S) -> D {
+    FloatCast::cast(x)
+}
+
+const SPLIT: f64 = 134217729.0;
+
+// x * x as hi + lo, exactly.
+#[total]
+fn sq(x: D) -> (D, D) {
+    let xc = x * c(SPLIT);
+    let xh = x - xc + xc;
+    let xl = x - xh;
+    let hi = x * x;
+    let lo = xh * xh - hi + c(2.0) * xh * xl + xl * xl;
+    (hi, lo)
+}
+
+/// The length of (x, y).
+#[total]
+pub fn hypot(x: f64, y: f64) -> f64 {
+    out(hypot_of(c(x), c(y)))
+}
+
+#[total]
+fn hypot_of(x0: D, y0: D) -> D {
+    let x1p700 = of_bits(0x6bb0_0000_0000_0000);
+    let x1p_700 = of_bits(0x1430_0000_0000_0000);
+    let mut uxi = x0.to_bits();
+    let mut uyi = y0.to_bits();
+    uxi &= 0x7fff_ffff_ffff_ffff;
+    uyi &= 0x7fff_ffff_ffff_ffff;
+    if uxi < uyi {
+        let uti = uxi;
+        uxi = uyi;
+        uyi = uti;
+    }
+    let ex = (uxi >> 52) as i64;
+    let ey = (uyi >> 52) as i64;
+    let mut x = of_bits(uxi);
+    let mut y = of_bits(uyi);
+    if ey == 0x7ff {
+        return y;
+    }
+    if ex == 0x7ff || uyi == 0 {
+        return x;
+    }
+    if ex - ey > 64 {
+        return x + y;
+    }
+    let mut z = c(1.0);
+    if ex > 0x3ff + 510 {
+        z = x1p700;
+        x = x * x1p_700;
+        y = y * x1p_700;
+    } else if ey < 0x3ff - 450 {
+        z = x1p_700;
+        x = x * x1p700;
+        y = y * x1p700;
+    }
+    let (hx, lx) = sq(x);
+    let (hy, ly) = sq(y);
+    z * (ly + lx + hy + hx).sqrt()
+}
+
+/// The length of (x, y).
+#[total]
+pub fn hypotf(x: f32, y: f32) -> f32 {
+    outf(hypotf_of(cf(x), cf(y)))
+}
+
+#[total]
+fn hypotf_of(x0: S, y0: S) -> S {
+    let x1p90 = of_bitsf(0x6c80_0000);
+    let x1p_90 = of_bitsf(0x1280_0000);
+    let mut uxi = x0.to_bits();
+    let mut uyi = y0.to_bits();
+    uxi &= 0x7fff_ffff;
+    uyi &= 0x7fff_ffff;
+    if uxi < uyi {
+        let uti = uxi;
+        uxi = uyi;
+        uyi = uti;
+    }
+    let mut x = of_bitsf(uxi);
+    let mut y = of_bitsf(uyi);
+    if uyi == 0xff << 23 {
+        return y;
+    }
+    if uxi >= 0xff << 23 || uyi == 0 || uxi - uyi >= 25 << 23 {
+        return x + y;
+    }
+    let mut z = cf(1.0);
+    if uxi >= (0x7f + 60) << 23 {
+        z = x1p90;
+        x = x * x1p_90;
+        y = y * x1p_90;
+    } else if uyi < (0x7f - 60) << 23 {
+        z = x1p_90;
+        x = x * x1p90;
+        y = y * x1p90;
+    }
+    let wx = widen(x);
+    let wy = widen(y);
+    z * narrow(wx * wx + wy * wy).sqrt()
+}
+
+// 1, 2^(1/3) and 2^(2/3).
+#[total]
+fn escale(it: u32) -> u64 {
+    if it == 0 {
+        0x3ff0_0000_0000_0000
+    } else if it == 1 {
+        0x3ff4_28a2_f98d_728b
+    } else {
+        0x3ff9_65fe_a53d_6e3d
+    }
+}
+
+// The crate's `rsc[(it << 1) | sign]`: 1, -1, 0.5, -0.5, 0.25, -0.25.
+#[total]
+fn rsc(it: u32, sign: u64) -> D {
+    let size = if it == 0 { c(1.0) } else if it == 1 { c(0.5) } else { c(0.25) };
+    if sign != 0 { -size } else { size }
+}
+
+/// The cube root, correctly rounded.
+#[total]
+pub fn cbrt(x: f64) -> f64 {
+    out(cbrt_of(c(x)))
+}
+
+#[total]
+fn cbrt_of(x: D) -> D {
+    let c0k = of_bits(0x3fe1_b0ba_bccf_ef9c);
+    let c1k = of_bits(0x3fe2_c9a3_e94d_1da5);
+    let c2k = of_bits(0xbfc4_dc30_b1a1_ddba);
+    let c3k = of_bits(0x3f97_a8d3_e4ec_9b07);
+    let u0 = of_bits(0x3fd5_5555_5555_5555);
+    let u1 = of_bits(0x3fcc_71c7_1c71_c71c);
+    let off = of_bits(0x3ca0_0000_0000_0000);
+    let ulp1 = of_bits(0x3cb0_0000_0000_0000);
+
+    let hx: u64 = x.to_bits();
+    let mut mant: u64 = hx & 0x000f_ffff_ffff_ffff;
+    let sign: u64 = hx >> 63;
+    let mut e: u32 = ((hx >> 52) as u32) & 0x7ff;
+    if (e.wrapping_add(1) & 0x7ff) < 2 {
+        let ix: u64 = hx & 0x7fff_ffff_ffff_ffff;
+        if e == 0x7ff || ix == 0 {
+            return x + x;
+        }
+        let nz = ix.leading_zeros().wrapping_sub(11);
+        mant = mant.wrapping_shl(nz);
+        mant &= 0x000f_ffff_ffff_ffff;
+        e = e.wrapping_sub(nz.wrapping_sub(1));
+    }
+    e = e.wrapping_add(3072);
+    let cvt1: u64 = mant | (0x3ff << 52);
+    let mut cvt5: u64 = cvt1;
+    let et: u32 = e / 3;
+    let it: u32 = e % 3;
+    cvt5 = cvt5.wrapping_add((it as u64) << 52);
+    cvt5 |= sign << 63;
+    let zz = of_bits(cvt5);
+    let mut isc: u64 = escale(it);
+    isc |= sign << 63;
+    let cvt2: u64 = isc;
+    let z = of_bits(cvt1);
+    let r = c(1.0) / z;
+    let rr = r * rsc(it, sign);
+    let z2 = z * z;
+    let p0 = c0k + z * c1k;
+    let p2 = c2k + z * c3k;
+    let mut y = p0 + z2 * p2;
+    let mut y2 = y * y;
+    let mut h = y2 * (y * r) - c(1.0);
+    y = y - (h * y) * (u0 - u1 * h);
+    y = y * of_bits(cvt2);
+    y2 = y * y;
+    let mut y2l = y.mul_add(y, -y2);
+    let mut y3 = y2 * y;
+    let mut y3l = y.mul_add(y2, -y3) + y * y2l;
+    h = ((y3 - zz) + y3l) * rr;
+    let mut dy = h * (y * u0);
+    let mut y1 = y - dy;
+    dy = (y - y1) - dy;
+    let mut ady = dy.abs();
+    let mut ady0 = (ady - off).abs();
+    let mut ady1 = (ady - (ulp1 + off)).abs();
+    let small = of_bits(0x3b40_0000_0000_0000);
+    if ady0 < small || ady1 < small {
+        y2 = y1 * y1;
+        y2l = y1.mul_add(y1, -y2);
+        y3 = y2 * y1;
+        y3l = y1.mul_add(y2, -y3) + y1 * y2l;
+        h = ((y3 - zz) + y3l) * rr;
+        dy = h * (y1 * u0);
+        y = y1 - dy;
+        dy = (y1 - y) - dy;
+        y1 = y;
+        ady = dy.abs();
+        ady0 = (ady - off).abs();
+        ady1 = (ady - (ulp1 + off)).abs();
+        let smaller = of_bits(0x39d0_0000_0000_0000);
+        if ady0 < smaller || ady1 < smaller {
+            let azz = zz.abs();
+            if azz == of_bits(0x4009_b782_23aa_307c) {
+                y1 = of_bits(0x3ff7_9d15_d0e8_d59c).copysign(out(zz));
+            }
+            if azz == of_bits(0x401a_202b_fc89_ddff) {
+                y1 = of_bits(0x3ffd_e87a_a837_820f).copysign(out(zz));
+            }
+        }
+    }
+    let mut cvt3: u64 = y1.to_bits();
+    cvt3 = cvt3.wrapping_add((et.wrapping_sub(342).wrapping_sub(1023) as u64) << 52);
+    let m0: u64 = cvt3 << 30;
+    let m1 = m0 >> 63;
+    if (m0 ^ m1) <= (1 << 30) {
+        let mut cvt4: u64 = y1.to_bits();
+        cvt4 = cvt4.wrapping_add(164 << 15) & 0xffff_ffff_ffff_0000;
+        if ((of_bits(cvt4) - y1) - dy).abs() < of_bits(0x3c30_0000_0000_0000) || zz.abs() == c(1.0) {
+            cvt3 = cvt3.wrapping_add(1 << 15) & 0xffff_ffff_ffff_0000;
+        }
+    }
+    of_bits(cvt3)
+}
+
+const B1: u32 = 709958130;
+const B2: u32 = 642849266;
+
+/// The cube root.
+#[total]
+pub fn cbrtf(x: f32) -> f32 {
+    outf(cbrtf_of(cf(x)))
+}
+
+#[total]
+fn cbrtf_of(x: S) -> S {
+    let x1p24 = of_bitsf(0x4b80_0000);
+    let mut ui: u32 = x.to_bits();
+    let mut hx: u32 = ui & 0x7fff_ffff;
+    if hx >= 0x7f80_0000 {
+        return x + x;
+    }
+    if hx < 0x0080_0000 {
+        if hx == 0 {
+            return x;
+        }
+        ui = (x * x1p24).to_bits();
+        hx = ui & 0x7fff_ffff;
+        hx = (hx / 3).wrapping_add(B2);
+    } else {
+        hx = (hx / 3).wrapping_add(B1);
+    }
+    ui &= 0x8000_0000;
+    ui |= hx;
+    let xd = widen(x);
+    let mut t = widen(of_bitsf(ui));
+    let mut r = t * t * t;
+    t = t * (xd + xd + r) / (xd + r + r);
+    r = t * t * t;
+    t = t * (xd + xd + r) / (xd + r + r);
+    narrow(t)
+}

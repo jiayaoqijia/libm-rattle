@@ -1,0 +1,118 @@
+// Copyright 2026 The libm-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+//
+// Derived from the Rust crate `libm` 0.2.16 (MIT license), files `rint.rs`, `round.rs`, `roundeven.rs`.
+// The crate's license, and musl's, are in licenses/libm/LICENSE.txt.
+
+//! rint, roundeven and round, as the crate's generic ones: rint adds and takes away 2^52 (2^23 in f32), which leaves
+//! x rounded to a whole number, ties to even; round truncates x plus a value just under one half.
+
+use core::num::MaybeNan;
+
+use crate::float::{c, cf, of_bits, of_bitsf, out, outf};
+
+type D = MaybeNan<f64>;
+type S = MaybeNan<f32>;
+
+#[total]
+fn rint_of(x: D) -> D {
+    let toint = c(4503599627370496.0);
+    let e = (x.to_bits() >> 52) & 0x7ff;
+    let positive = (x.to_bits() >> 63) == 0;
+    if e >= 1023 + 52 {
+        return x;
+    }
+    let y = if positive { (x + toint) - toint } else { (x - toint) + toint };
+    if y == c(0.0) {
+        if positive { c(0.0) } else { c(-0.0) }
+    } else {
+        y
+    }
+}
+
+#[total]
+fn rintf_of(x: S) -> S {
+    let toint = cf(8388608.0);
+    let e = (x.to_bits() >> 23) & 0xff;
+    let positive = (x.to_bits() >> 31) == 0;
+    if e >= 127 + 23 {
+        return x;
+    }
+    let y = if positive { (x + toint) - toint } else { (x - toint) + toint };
+    if y == cf(0.0) {
+        if positive { cf(0.0) } else { cf(-0.0) }
+    } else {
+        y
+    }
+}
+
+/// x rounded to a whole number, ties to even.
+#[total]
+pub fn rint(x: f64) -> f64 {
+    out(rint_of(MaybeNan::new(x)))
+}
+
+/// x rounded to a whole number, ties to even.
+#[total]
+pub fn rintf(x: f32) -> f32 {
+    outf(rintf_of(cf(x)))
+}
+
+/// x rounded to a whole number, ties to even; the same as `rint`.
+#[total]
+pub fn roundeven(x: f64) -> f64 {
+    out(rint_of(MaybeNan::new(x)))
+}
+
+/// x rounded to a whole number, ties to even; the same as `rintf`.
+#[total]
+pub fn roundevenf(x: f32) -> f32 {
+    outf(rintf_of(cf(x)))
+}
+
+// The whole part toward zero, by clearing the bits below the point.
+#[total]
+fn trunc_of(x: D) -> D {
+    let ix = x.to_bits();
+    let field = (ix >> 52) & 0x7ff;
+    if field >= 1075 {
+        return x;
+    }
+    if field < 1023 {
+        return of_bits(ix & 0x8000_0000_0000_0000);
+    }
+    let m: u64 = 0x000f_ffff_ffff_ffff >> (field - 1023);
+    of_bits(ix & !m)
+}
+
+#[total]
+fn truncf_of(x: S) -> S {
+    let ix = x.to_bits();
+    let field = (ix >> 23) & 0xff;
+    if field >= 150 {
+        return x;
+    }
+    if field < 127 {
+        return of_bitsf(ix & 0x8000_0000);
+    }
+    let m: u32 = 0x007f_ffff >> (field - 127);
+    of_bitsf(ix & !m)
+}
+
+/// x rounded to a whole number, ties away from zero.
+#[total]
+pub fn round(x: f64) -> f64 {
+    let x = MaybeNan::new(x);
+    let half = c(0.5) - c(0.25) * c(2.220446049250313e-16);
+    let signed = of_bits((half.to_bits() & 0x7fff_ffff_ffff_ffff) | (x.to_bits() & 0x8000_0000_0000_0000));
+    out(trunc_of(x + signed))
+}
+
+/// x rounded to a whole number, ties away from zero.
+#[total]
+pub fn roundf(x: f32) -> f32 {
+    let x = cf(x);
+    let half = cf(0.5) - cf(0.25) * cf(1.1920929e-7);
+    let signed = of_bitsf((half.to_bits() & 0x7fff_ffff) | (x.to_bits() & 0x8000_0000));
+    outf(truncf_of(x + signed))
+}
