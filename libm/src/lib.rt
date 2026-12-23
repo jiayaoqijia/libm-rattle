@@ -4,6 +4,7 @@
 //! The math functions of musl, as the Rust crate `libm` has them, for programs without `std`.
 
 #![targets("x86_64-linux")]
+#![total]
 
 mod exact;
 mod exp;
