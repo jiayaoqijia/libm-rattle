@@ -4,362 +4,404 @@
 // Derived from the Rust crate `libm` 0.2.16 (MIT license), files `remquo.rs`, `remquof.rs`, `fmod.rs`.
 // The crate's license, and musl's, are in licenses/libm/LICENSE.txt.
 
-//! fmod and remainder, which are exact. fmod is the crate's generic one: the significands as integers, and the
+//! fmod, remainder and remquo, which are exact. fmod is the crate's generic one: the significands as integers, and the
 //! remainder of x's times 2^(ex - ey) by y's. For that step the crate shifts and subtracts when the gap is below 32
 //! and divides in a wider word above; this shifts and subtracts for every gap, which gives the same remainder.
-//! remquo and remainder are the crate's from musl, with its loops over leading zeros bounded by the word's width.
+//! remainder and remquo are written anew on the same steps, where the crate has musl's loop: the remainder by twice
+//! y gives the last bit of the quotient, and the nearer of r and y - r is the result.
 
-use core::num::MaybeNan;
+ghost { from RattleIeee.Float use binary32, binary64, canonicalize };
+ghost { from RattleIeee.Arithmetic use rem };
+ghost { from native.Bool use ltb };
 
-use crate::float::{cf, of_bits, of_bitsf, out, outf};
-
-type D = MaybeNan<f64>;
-type S = MaybeNan<f32>;
-
-// The significand with its hidden bit, and the field minus one (0 for a subnormal).
+// The significand with its hidden bit, and the field less one (0 for a subnormal), of a float's bits without the sign:
+// its value is the significand times 2^e units of 2^-1074.
 #[total]
-fn sig_exp(bits: u64) -> (u64, u32) {
-    let sat: u64 = if bits >= (1 << 52) { bits - (1 << 52) } else { 0 };
-    (bits - (sat & 0x7ff0_0000_0000_0000), (sat >> 52) as u32)
+fn sig_exp(bits: u64) -> (u64, u32)
+    requires { bits < 2 ^ 63 }
+    ensures { result.0 ≡ cond (ltb bits (2 ^ 52)) bits (2 ^ 52 + bits % 2 ^ 52) }
+    ensures { result.1 ≡ bits / 2 ^ 52 - 1 }
+{
+    let field = bits >> 52;
+    if field == 0 {
+        return (bits, 0);
+    }
+    ((bits & 0x000f_ffff_ffff_ffff) + (1 << 52), (field - 1) as u32)
 }
 
-// x times 2^e, modulo y, for 0 < y < 2^53 and x < 2^53.
+// x times 2^e, modulo y, for 0 < y < 2^62.
 #[total]
-fn reduce(x0: u64, e: u32, y: u64) -> u64 {
+fn reduce(x0: u64, e: u32, y: u64) -> u64
+    requires { 0 < y }
+    requires { y < 2 ^ 62 }
+    ensures { result ≡ x0 * 2 ^ e % y }
+{
     let mut x = x0;
-    if y == 0 {
-        return x;
-    }
     if x >= (y << 1) {
         x %= y;
     }
-    for _ in 0..e {
+    for i in 0..e {
         x = if x >= y { x - y } else { x };
         x <<= 1;
     }
     if x >= y { x - y } else { x }
 }
 
-/// The remainder of x by y, with the sign of x: x - n y for n the whole part of x / y toward zero.
+// x times 2^e, modulo y, and the low 32 bits of the quotient, for 0 < y < 2^62.
 #[total]
-pub fn fmod(x: f64, y: f64) -> f64 {
-    let x = MaybeNan::new(x);
-    let y = MaybeNan::new(y);
-    let sx = x.to_bits() & 0x8000_0000_0000_0000;
-    let ux = x.to_bits() & 0x7fff_ffff_ffff_ffff;
-    let uy = y.to_bits() & 0x7fff_ffff_ffff_ffff;
-    let x_nan_or_inf = ux & 0x7ff0_0000_0000_0000 == 0x7ff0_0000_0000_0000;
-    let y_nan_or_zero = uy.wrapping_sub(1) & 0x7ff0_0000_0000_0000 == 0x7ff0_0000_0000_0000;
-    if x_nan_or_inf || y_nan_or_zero {
-        return out((x * y) / (x * y));
+fn reduce_quo(x0: u64, e: u32, y: u64) -> (u64, u32)
+    requires { 0 < y }
+    requires { y < 2 ^ 62 }
+    ensures { result.0 ≡ x0 * 2 ^ e % y }
+    ensures { result.1 ≡ x0 * 2 ^ e / y % 2 ^ 32 }
+{
+    let mut x = x0 % y;
+    let mut q = ((x0 / y) & 0xffff_ffff) as u32;
+    for i in 0..e {
+        x <<= 1;
+        q <<= 1;
+        if x >= y {
+            x -= y;
+            q += 1;
+        }
     }
-    if ux < uy {
-        return out(x);
+    (x, q)
+}
+
+// x times 2^e, modulo y, and the low 32 bits of the quotient, for 0 < y < 2^30.
+#[total]
+fn reduce_quof(x0: u32, e: u32, y: u32) -> (u32, u32)
+    requires { 0 < y }
+    requires { y < 2 ^ 30 }
+    ensures { result.0 ≡ x0 * 2 ^ e % y }
+    ensures { result.1 ≡ x0 * 2 ^ e / y % 2 ^ 32 }
+{
+    let mut x = x0 % y;
+    let mut q = (x0 / y) & 0xffff_ffff;
+    for i in 0..e {
+        x <<= 1;
+        q <<= 1;
+        if x >= y {
+            x -= y;
+            q += 1;
+        }
+    }
+    (x, q)
+}
+
+/// The remainder of x by y, with the sign of x: x - n y for n the whole part of x / y toward zero. As the crate does
+/// it: the significands as integers, and the remainder of x's times 2^(ex - ey) by y's.
+pub fn fmod(x: f64, y: f64) -> f64
+    ensures { canonicalize result ≡ rem binary64 x y }
+{
+    let ix = x.to_bits();
+    let iy = y.to_bits();
+    let sx = ix & 0x8000_0000_0000_0000;
+    let ux = ix & 0x7fff_ffff_ffff_ffff;
+    let uy = iy & 0x7fff_ffff_ffff_ffff;
+    if ux > 0x7ff0_0000_0000_0000 {
+        return x;
+    }
+    if uy > 0x7ff0_0000_0000_0000 {
+        return y;
+    }
+    if ux == 0x7ff0_0000_0000_0000 {
+        return f64::from_bits(0x7ff8_0000_0000_0000);
+    }
+    if uy == 0 {
+        return f64::from_bits(0x7ff8_0000_0000_0000);
+    }
+    if uy == 0x7ff0_0000_0000_0000 {
+        return x;
     }
     let (num, ex) = sig_exp(ux);
     let (div, ey) = sig_exp(uy);
-    let rem = reduce(num, ex.wrapping_sub(ey), div);
-    if rem == 0 {
-        return out(of_bits(sx));
-    }
-    let log = 63 - rem.leading_zeros();
-    let room = 52u32.wrapping_sub(log);
-    let shift = if ey < room { ey } else { room };
-    let bits = rem.wrapping_shl(shift).wrapping_add((ey.wrapping_sub(shift) as u64) << 52);
-    out(of_bits(sx.wrapping_add(bits)))
-}
-
-#[total]
-fn sig_expf(bits: u32) -> (u32, u32) {
-    let sat: u32 = if bits >= (1 << 23) { bits - (1 << 23) } else { 0 };
-    (bits - (sat & 0x7f80_0000), sat >> 23)
-}
-
-#[total]
-fn reducef(x0: u32, e: u32, y: u32) -> u32 {
-    let mut x = x0;
-    if y == 0 {
+    if ex < ey {
         return x;
     }
+    let rem = reduce(num, ex - ey, div);
+    if rem == 0 {
+        return f64::from_bits(sx);
+    }
+    let log = 63 - rem.leading_zeros();
+    let room = 52 - log;
+    let shift = if ey < room { ey } else { room };
+    let bits = (rem << shift) + (((ey - shift) as u64) << 52);
+    f64::from_bits(sx + bits)
+}
+
+// The significand with its hidden bit, and the field less one (0 for a subnormal), of a float's bits without the sign:
+// its value is the significand times 2^e units of 2^-149.
+#[total]
+fn sig_expf(bits: u32) -> (u32, u32)
+    requires { bits < 2 ^ 31 }
+    ensures { result.0 ≡ cond (ltb bits (2 ^ 23)) bits (2 ^ 23 + bits % 2 ^ 23) }
+    ensures { result.1 ≡ bits / 2 ^ 23 - 1 }
+{
+    let field = bits >> 23;
+    if field == 0 {
+        return (bits, 0);
+    }
+    ((bits & 0x007f_ffff) + (1 << 23), field - 1)
+}
+
+// x times 2^e, modulo y, for 0 < y < 2^30.
+#[total]
+fn reducef(x0: u32, e: u32, y: u32) -> u32
+    requires { 0 < y }
+    requires { y < 2 ^ 30 }
+    ensures { result ≡ x0 * 2 ^ e % y }
+{
+    let mut x = x0;
     if x >= (y << 1) {
         x %= y;
     }
-    for _ in 0..e {
+    for i in 0..e {
         x = if x >= y { x - y } else { x };
         x <<= 1;
     }
     if x >= y { x - y } else { x }
 }
 
-/// The remainder of x by y, with the sign of x.
-#[total]
-pub fn fmodf(x: f32, y: f32) -> f32 {
-    let x = cf(x);
-    let y = cf(y);
-    let sx = x.to_bits() & 0x8000_0000;
-    let ux = x.to_bits() & 0x7fff_ffff;
-    let uy = y.to_bits() & 0x7fff_ffff;
-    let x_nan_or_inf = ux & 0x7f80_0000 == 0x7f80_0000;
-    let y_nan_or_zero = uy.wrapping_sub(1) & 0x7f80_0000 == 0x7f80_0000;
-    if x_nan_or_inf || y_nan_or_zero {
-        return outf((x * y) / (x * y));
+/// The remainder of x by y, with the sign of x, as fmod.
+pub fn fmodf(x: f32, y: f32) -> f32
+    ensures { canonicalize result ≡ rem binary32 x y }
+{
+    let ix = x.to_bits();
+    let iy = y.to_bits();
+    let sx = ix & 0x8000_0000;
+    let ux = ix & 0x7fff_ffff;
+    let uy = iy & 0x7fff_ffff;
+    if ux > 0x7f80_0000 {
+        return x;
     }
-    if ux < uy {
-        return outf(x);
+    if uy > 0x7f80_0000 {
+        return y;
+    }
+    if ux == 0x7f80_0000 {
+        return f32::from_bits(0x7fc0_0000);
+    }
+    if uy == 0 {
+        return f32::from_bits(0x7fc0_0000);
+    }
+    if uy == 0x7f80_0000 {
+        return x;
     }
     let (num, ex) = sig_expf(ux);
     let (div, ey) = sig_expf(uy);
-    let rem = reducef(num, ex.wrapping_sub(ey), div);
+    if ex < ey {
+        return x;
+    }
+    let rem = reducef(num, ex - ey, div);
     if rem == 0 {
-        return outf(of_bitsf(sx));
+        return f32::from_bits(sx);
     }
     let log = 31 - rem.leading_zeros();
-    let room = 23u32.wrapping_sub(log);
+    let room = 23 - log;
     let shift = if ey < room { ey } else { room };
-    let bits = rem.wrapping_shl(shift).wrapping_add(ey.wrapping_sub(shift).wrapping_shl(23));
-    outf(of_bitsf(sx.wrapping_add(bits)))
+    let bits = (rem << shift) + ((ey - shift) << 23);
+    f32::from_bits(sx + bits)
 }
 
-// For a subnormal's bits shifted to the top, the field it would have: e less one for each leading zero.
-#[total]
-fn normalize(i0: u64, e0: i32) -> i32 {
-    let mut i = i0;
-    let mut e = e0;
-    for _step in 0..64 {
-        if (i >> 63) != 0 {
-            break;
-        }
-        e = e.wrapping_sub(1);
-        i <<= 1;
-    }
-    e
-}
-
-/// The remainder of x by y, to nearest (x - n y for n the nearest whole number to x / y, ties to even), and the low
-/// bits of n with its sign.
-#[total]
-pub fn remquo(x: f64, y: f64) -> (f64, i32) {
-    let (r, q) = remquo_of(MaybeNan::new(x), MaybeNan::new(y));
-    (out(r), q)
-}
-
-#[total]
-fn remquo_of(x0: D, y0: D) -> (D, i32) {
-    let mut x = x0;
-    let mut y = y0;
-    let ux: u64 = x.to_bits();
-    let mut uy: u64 = y.to_bits();
-    let mut ex = ((ux >> 52) & 0x7ff) as i32;
-    let mut ey = ((uy >> 52) & 0x7ff) as i32;
-    let sx = (ux >> 63) != 0;
-    let sy = (uy >> 63) != 0;
-    let mut q: u32;
-    let mut i: u64;
-    let mut uxi: u64 = ux;
-
-    if (uy << 1) == 0 || y.is_nan() || ex == 0x7ff {
-        return ((x * y) / (x * y), 0);
-    }
-    if (ux << 1) == 0 {
+/// The remainder of x by y to nearest, as remainder, and the low 31 bits of the nearest whole quotient, with the sign
+/// of x / y. By the bits, as remainder, with the quotient's bits kept while reducing.
+pub fn remquo(x: f64, y: f64) -> (f64, i32)
+    ensures { canonicalize result.0 ≡ specs.remainder binary64 x y }
+    ensures { result.1 ≡ specs.quotient x y }
+{
+    let ix = x.to_bits();
+    let iy = y.to_bits();
+    let sx = ix & 0x8000_0000_0000_0000;
+    let sy = iy & 0x8000_0000_0000_0000;
+    let ux = ix & 0x7fff_ffff_ffff_ffff;
+    let uy = iy & 0x7fff_ffff_ffff_ffff;
+    if ux > 0x7ff0_0000_0000_0000 {
         return (x, 0);
     }
-
-    if ex == 0 {
-        ex = normalize(uxi << 12, ex);
-        uxi = uxi.wrapping_shl(ex.wrapping_neg().wrapping_add(1).cast_unsigned());
-    } else {
-        uxi &= 0xffff_ffff_ffff_ffff >> 12;
-        uxi |= 1 << 52;
+    if uy > 0x7ff0_0000_0000_0000 {
+        return (y, 0);
     }
-    if ey == 0 {
-        ey = normalize(uy << 12, ey);
-        uy = uy.wrapping_shl(ey.wrapping_neg().wrapping_add(1).cast_unsigned());
-    } else {
-        uy &= 0xffff_ffff_ffff_ffff >> 12;
-        uy |= 1 << 52;
+    if ux == 0x7ff0_0000_0000_0000 {
+        return (f64::from_bits(0x7ff8_0000_0000_0000), 0);
     }
-
-    q = 0;
-    if ex.wrapping_add(1) != ey {
-        if ex < ey {
-            return (x, 0);
-        }
-        // ex - ey is at most 2046 + 52.
-        for _step in 0..2200 {
-            if !(ex > ey) {
-                break;
-            }
-            i = uxi.wrapping_sub(uy);
-            if (i >> 63) == 0 {
-                uxi = i;
-                q = q.wrapping_add(1);
-            }
-            uxi <<= 1;
-            q <<= 1;
-            ex = ex.wrapping_sub(1);
-        }
-        i = uxi.wrapping_sub(uy);
-        if (i >> 63) == 0 {
-            uxi = i;
-            q = q.wrapping_add(1);
-        }
-        if uxi == 0 {
-            ex = -60;
-        } else {
-            for _step in 0..64 {
-                if (uxi >> 52) != 0 {
-                    break;
-                }
-                uxi <<= 1;
-                ex = ex.wrapping_sub(1);
-            }
-        }
+    if uy == 0 {
+        return (f64::from_bits(0x7ff8_0000_0000_0000), 0);
     }
-
-    if ex > 0 {
-        uxi = uxi.wrapping_sub(1 << 52);
-        uxi |= (ex.cast_unsigned() as u64) << 52;
-    } else {
-        uxi = uxi.wrapping_shr(ex.wrapping_neg().wrapping_add(1).cast_unsigned());
-    }
-    x = of_bits(uxi);
-    if sy {
-        y = -y;
-    }
-    let two = MaybeNan::new(2.0);
-    if ex == ey || (ex.wrapping_add(1) == ey && (two * x > y || (two * x == y && (q % 2) != 0))) {
-        x = x - y;
-        q = q.wrapping_add(1);
-    }
-    q &= 0x7fff_ffff;
-    let quo = if sx ^ sy { q.cast_signed().wrapping_neg() } else { q.cast_signed() };
-    if sx { (-x, quo) } else { (x, quo) }
-}
-
-/// The remainder of x by y, to nearest.
-#[total]
-pub fn remainder(x: f64, y: f64) -> f64 {
-    let (r, _q) = remquo_of(MaybeNan::new(x), MaybeNan::new(y));
-    out(r)
-}
-
-#[total]
-fn normalizef(i0: u32, e0: i32) -> i32 {
-    let mut i = i0;
-    let mut e = e0;
-    for _step in 0..32 {
-        if (i >> 31) != 0 {
-            break;
-        }
-        e = e.wrapping_sub(1);
-        i <<= 1;
-    }
-    e
-}
-
-/// The remainder of x by y, to nearest, and the low bits of the quotient with its sign.
-#[total]
-pub fn remquof(x: f32, y: f32) -> (f32, i32) {
-    let (r, q) = remquof_of(cf(x), cf(y));
-    (outf(r), q)
-}
-
-#[total]
-fn remquof_of(x0: S, y0: S) -> (S, i32) {
-    let mut x = x0;
-    let mut y = y0;
-    let ux: u32 = x.to_bits();
-    let mut uy: u32 = y.to_bits();
-    let mut ex = ((ux >> 23) & 0xff) as i32;
-    let mut ey = ((uy >> 23) & 0xff) as i32;
-    let sx = (ux >> 31) != 0;
-    let sy = (uy >> 31) != 0;
-    let mut q: u32;
-    let mut i: u32;
-    let mut uxi: u32 = ux;
-
-    if (uy << 1) == 0 || y.is_nan() || ex == 0xff {
-        return ((x * y) / (x * y), 0);
-    }
-    if (ux << 1) == 0 {
+    if uy == 0x7ff0_0000_0000_0000 {
         return (x, 0);
     }
-
-    if ex == 0 {
-        ex = normalizef(uxi << 9, ex);
-        uxi = uxi.wrapping_shl(ex.wrapping_neg().wrapping_add(1).cast_unsigned());
+    let (num, ex) = sig_exp(ux);
+    let (div, ey) = sig_exp(uy);
+    if ex + 1 < ey {
+        return (x, 0);
+    }
+    let (b, base, twice, half) = if ex >= ey {
+        let (t, h) = reduce_quo(num, ex - ey, div << 1);
+        (div, ey, t, h)
     } else {
-        uxi &= 0xffff_ffff >> 9;
-        uxi |= 1 << 23;
+        (div << 1, ex, num, 0)
+    };
+    let odd = twice >= b;
+    let r = if odd { twice - b } else { twice };
+    let up = r * 2 > b || (r * 2 == b && odd);
+    let (mag, sign) = if up { (b - r, sx ^ 0x8000_0000_0000_0000) } else { (r, sx) };
+    let low = if odd { (half << 1) + 1 } else { half << 1 };
+    let part = low & 0x7fff_ffff;
+    let count = if up { part + 1 } else { part };
+    let kept = count & 0x7fff_ffff;
+    let quo = if sx == sy { kept as i32 } else { -(kept as i32) };
+    if mag == 0 {
+        return (f64::from_bits(sx), quo);
     }
-    if ey == 0 {
-        ey = normalizef(uy << 9, ey);
-        uy = uy.wrapping_shl(ey.wrapping_neg().wrapping_add(1).cast_unsigned());
-    } else {
-        uy &= 0xffff_ffff >> 9;
-        uy |= 1 << 23;
-    }
-
-    q = 0;
-    if ex.wrapping_add(1) != ey {
-        if ex < ey {
-            return (x, 0);
-        }
-        // ex - ey is at most 254 + 23.
-        for _step in 0..300 {
-            if !(ex > ey) {
-                break;
-            }
-            i = uxi.wrapping_sub(uy);
-            if (i >> 31) == 0 {
-                uxi = i;
-                q = q.wrapping_add(1);
-            }
-            uxi <<= 1;
-            q <<= 1;
-            ex = ex.wrapping_sub(1);
-        }
-        i = uxi.wrapping_sub(uy);
-        if (i >> 31) == 0 {
-            uxi = i;
-            q = q.wrapping_add(1);
-        }
-        if uxi == 0 {
-            ex = -30;
-        } else {
-            for _step in 0..32 {
-                if (uxi >> 23) != 0 {
-                    break;
-                }
-                uxi <<= 1;
-                ex = ex.wrapping_sub(1);
-            }
-        }
-    }
-
-    if ex > 0 {
-        uxi = uxi.wrapping_sub(1 << 23);
-        uxi |= ex.cast_unsigned().wrapping_shl(23);
-    } else {
-        uxi = uxi.wrapping_shr(ex.wrapping_neg().wrapping_add(1).cast_unsigned());
-    }
-    x = of_bitsf(uxi);
-    if sy {
-        y = -y;
-    }
-    let two = cf(2.0);
-    if ex == ey || (ex.wrapping_add(1) == ey && (two * x > y || (two * x == y && (q % 2) != 0))) {
-        x = x - y;
-        q = q.wrapping_add(1);
-    }
-    q &= 0x7fff_ffff;
-    let quo = if sx ^ sy { q.cast_signed().wrapping_neg() } else { q.cast_signed() };
-    if sx { (-x, quo) } else { (x, quo) }
+    let log = 63 - mag.leading_zeros();
+    let room = 52 - log;
+    let shift = if base < room { base } else { room };
+    let bits = (mag << shift) + (((base - shift) as u64) << 52);
+    (f64::from_bits(sign + bits), quo)
 }
 
-/// The remainder of x by y, to nearest.
-#[total]
-pub fn remainderf(x: f32, y: f32) -> f32 {
-    let (r, _q) = remquof_of(cf(x), cf(y));
-    outf(r)
+/// The remainder of x by y, to nearest: x - n y for n the nearest whole number to x / y, ties to even. By the bits, as
+/// fmod: the significands a and b on the lower of the two exponents, a modulo 2 b for the remainder and the last bit of
+/// the quotient, and then the remainder or b less it, whichever is nearer. The crate's remquo does the same in a loop.
+pub fn remainder(x: f64, y: f64) -> f64
+    ensures { canonicalize result ≡ specs.remainder binary64 x y }
+{
+    let ix = x.to_bits();
+    let iy = y.to_bits();
+    let sx = ix & 0x8000_0000_0000_0000;
+    let ux = ix & 0x7fff_ffff_ffff_ffff;
+    let uy = iy & 0x7fff_ffff_ffff_ffff;
+    if ux > 0x7ff0_0000_0000_0000 {
+        return x;
+    }
+    if uy > 0x7ff0_0000_0000_0000 {
+        return y;
+    }
+    if ux == 0x7ff0_0000_0000_0000 {
+        return f64::from_bits(0x7ff8_0000_0000_0000);
+    }
+    if uy == 0 {
+        return f64::from_bits(0x7ff8_0000_0000_0000);
+    }
+    if uy == 0x7ff0_0000_0000_0000 {
+        return x;
+    }
+    let (num, ex) = sig_exp(ux);
+    let (div, ey) = sig_exp(uy);
+    if ex + 1 < ey {
+        return x;
+    }
+    let (b, base, twice) = if ex >= ey { (div, ey, reduce(num, ex - ey, div << 1)) } else { (div << 1, ex, num) };
+    let odd = twice >= b;
+    let r = if odd { twice - b } else { twice };
+    let up = r * 2 > b || (r * 2 == b && odd);
+    let (mag, sign) = if up { (b - r, sx ^ 0x8000_0000_0000_0000) } else { (r, sx) };
+    if mag == 0 {
+        return f64::from_bits(sx);
+    }
+    let log = 63 - mag.leading_zeros();
+    let room = 52 - log;
+    let shift = if base < room { base } else { room };
+    let bits = (mag << shift) + (((base - shift) as u64) << 52);
+    f64::from_bits(sign + bits)
+}
+
+/// The remainder of x by y to nearest, and the low 31 bits of the quotient, as remquo.
+pub fn remquof(x: f32, y: f32) -> (f32, i32)
+    ensures { canonicalize result.0 ≡ specs.remainder binary32 x y }
+    ensures { result.1 ≡ specs.quotient x y }
+{
+    let ix = x.to_bits();
+    let iy = y.to_bits();
+    let sx = ix & 0x8000_0000;
+    let sy = iy & 0x8000_0000;
+    let ux = ix & 0x7fff_ffff;
+    let uy = iy & 0x7fff_ffff;
+    if ux > 0x7f80_0000 {
+        return (x, 0);
+    }
+    if uy > 0x7f80_0000 {
+        return (y, 0);
+    }
+    if ux == 0x7f80_0000 {
+        return (f32::from_bits(0x7fc0_0000), 0);
+    }
+    if uy == 0 {
+        return (f32::from_bits(0x7fc0_0000), 0);
+    }
+    if uy == 0x7f80_0000 {
+        return (x, 0);
+    }
+    let (num, ex) = sig_expf(ux);
+    let (div, ey) = sig_expf(uy);
+    if ex + 1 < ey {
+        return (x, 0);
+    }
+    let (b, base, twice, half) = if ex >= ey {
+        let (t, h) = reduce_quof(num, ex - ey, div << 1);
+        (div, ey, t, h)
+    } else {
+        (div << 1, ex, num, 0)
+    };
+    let odd = twice >= b;
+    let r = if odd { twice - b } else { twice };
+    let up = r * 2 > b || (r * 2 == b && odd);
+    let (mag, sign) = if up { (b - r, sx ^ 0x8000_0000) } else { (r, sx) };
+    let low = if odd { (half << 1) + 1 } else { half << 1 };
+    let part = low & 0x7fff_ffff;
+    let count = if up { part + 1 } else { part };
+    let kept = count & 0x7fff_ffff;
+    let quo = if sx == sy { kept as i32 } else { -(kept as i32) };
+    if mag == 0 {
+        return (f32::from_bits(sx), quo);
+    }
+    let log = 31 - mag.leading_zeros();
+    let room = 23 - log;
+    let shift = if base < room { base } else { room };
+    let bits = (mag << shift) + ((base - shift) << 23);
+    (f32::from_bits(sign + bits), quo)
+}
+
+/// The remainder of x by y, to nearest, as remainder.
+pub fn remainderf(x: f32, y: f32) -> f32
+    ensures { canonicalize result ≡ specs.remainder binary32 x y }
+{
+    let ix = x.to_bits();
+    let iy = y.to_bits();
+    let sx = ix & 0x8000_0000;
+    let ux = ix & 0x7fff_ffff;
+    let uy = iy & 0x7fff_ffff;
+    if ux > 0x7f80_0000 {
+        return x;
+    }
+    if uy > 0x7f80_0000 {
+        return y;
+    }
+    if ux == 0x7f80_0000 {
+        return f32::from_bits(0x7fc0_0000);
+    }
+    if uy == 0 {
+        return f32::from_bits(0x7fc0_0000);
+    }
+    if uy == 0x7f80_0000 {
+        return x;
+    }
+    let (num, ex) = sig_expf(ux);
+    let (div, ey) = sig_expf(uy);
+    if ex + 1 < ey {
+        return x;
+    }
+    let (b, base, twice) = if ex >= ey { (div, ey, reducef(num, ex - ey, div << 1)) } else { (div << 1, ex, num) };
+    let odd = twice >= b;
+    let r = if odd { twice - b } else { twice };
+    let up = r * 2 > b || (r * 2 == b && odd);
+    let (mag, sign) = if up { (b - r, sx ^ 0x8000_0000) } else { (r, sx) };
+    if mag == 0 {
+        return f32::from_bits(sx);
+    }
+    let log = 31 - mag.leading_zeros();
+    let room = 23 - log;
+    let shift = if base < room { base } else { room };
+    let bits = (mag << shift) + ((base - shift) << 23);
+    f32::from_bits(sign + bits)
 }

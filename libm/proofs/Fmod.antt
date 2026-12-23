@@ -1,0 +1,742 @@
+-- Copyright 2026 The libm-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The answers for fmod: the remainder of the significands, and the model's `rem` on the values.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Fmod ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use log2, suc, zero
+from Rattle.libm.crate.needs use
+    remainders-fmod-overflow_add-bits-goal, remainders-fmod-overflow_add-result-goal,
+    remainders-fmod-overflow_sub-room-goal, remainders-fmod-returns-goal, remainders-fmod-returns-then-ex-ey-goal,
+    remainders-fmod-returns-then-rem-eq0-goal, remainders-fmod-returns-then-ux-eq9218868437227405312-goal,
+    remainders-fmod-returns-then-ux-gt9218868437227405312-goal, remainders-fmod-returns-then-uy-eq0-goal,
+    remainders-fmod-returns-then-uy-eq9218868437227405312-goal,
+    remainders-fmod-returns-then-uy-gt9218868437227405312-goal, remainders-reduce-loop-i-preserved-goal,
+    remainders-reduce-returns-goal, remainders-sig_exp-returns-goal
+from Rattle.libm.crate.proofs.Fields use hid-mod, low-mask, of_bits-fields, of_bits-signed, top-bit
+from Rattle.libm.crate.proofs.Frexp use odd-is, pattern-odd
+from Rattle.libm.crate.proofs.Whole64 use normal-parts, parts
+from RattleGenerated.Prelude use Bool, bit_and, cond, false, pos, true, ℕ, ℤ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≡◌, ◌≤◌
+from RattleGenerated.Prelude use inl, inr, ◌⊎◌
+from RattleIeee.Arithmetic use rem
+from RattleIeee.Bits use of_bits, of_fields, quiet
+from RattleIeee.Float use Float, binary64, canonical_nan, canonicalize, down, fin, inf, nan, up
+from RattleIeee.Round use odd, round
+from RattleSep.Proofs.Floats use same_value
+from RattleSep.Proofs.Ieee.Bits use of_bits-fits, of_bits-to_bits
+from RattleSep.Proofs.Ieee.Class use fits
+from RattleSep.Proofs.Ieee.Exact use HasValue, odd_sign, round_exact
+from RattleSep.Proofs.Ieee.Fits use down_pos, round-fits, up_pos
+from RattleSep.Proofs.Ieee.Numbers use lt_of_pow-lt
+from RattleTriples.Tests use T
+from native.Bits use bit_and-two-pow, log2_self-le, lt-log2_self, two-pow-pos
+from native.Bool use eqb, eqb-eq-false_iff, leb, ltb
+from native.Nat use
+    add-mod_right, div-add-mod, eq_of_mul-eq-mul_right, mod-eq_of_lt, mod-lt, mod-mod, mul-add-mod_self_left,
+    mul-le-mul_left, mul-lt-mul_of_pos_right, mul-mod-mod, mul-pos, mul_assoc, pow-add, pow-le-pow_right, pow-suc
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+-- A step of the loop: w, below y and equal to c modulo y, doubled.
+pub double-step : (w y c : ℕ) → 0 < y → y < 2 ^ 62 → w < y → w % y ≡ c % y
+    → (w * 2 ^ 1 % 2 ^ 64 < 2 * y) × (w * 2 ^ 1 % 2 ^ 64 % y ≡ c * 2 % y)
+double-step w y c py small below same =
+    let wrap : w * 2 ^ 1 % 2 ^ 64 ≡ 2 * w = omega only (small, below) in
+    let own : w % y ≡ w = mod-eq_of_lt below in
+    let twice : 2 * w % y ≡ 2 * c % y =
+      sym (mul-mod-mod 2 w y) ∙ ap (λ n. 2 * n % y) same ∙ mul-mod-mod 2 c y in
+    let swap : 2 * c ≡ c * 2 = omega only in
+    (omega only (wrap, below), ap (λ n. n % y) wrap ∙ twice ∙ ap (λ n. n % y) swap)
+
+-- Below y after one subtraction, and equal to c modulo y.
+pub less-once : (x y c : ℕ) → 0 < y → x < 2 * y → x % y ≡ c % y
+    → (v : ℕ) → ((y ≤ x) × (v ≡ x - y)) ⊎ ((x < y) × (v ≡ x)) → (v < y) × (v % y ≡ c % y)
+less-once x y c py below same v (inl (ge, is)) =
+    let back : (x - y) % y ≡ x % y =
+      let split : x ≡ x - y + y = omega only (ge) in
+      sym (ap (λ n. n % y) split ∙ add-mod_right (x - y) y) in
+    (omega only (ge, is, below), ap (λ n. n % y) is ∙ back ∙ same)
+less-once x y c py below same v (inr (lt, is)) = (omega only (lt, is), ap (λ n. n % y) is ∙ same)
+
+pub remainders-reduce-loop-i-preserved {𝓁} : remainders-reduce-loop-i-preserved-goal {𝓁}
+remainders-reduce-loop-i-preserved known =
+  let y = known.args.y in
+  let x = known.loop-i.x in
+  let i = known.loop-i.i in
+  let c = known.args.x0 * 2 ^ i in
+  let inv = known.loop-i.invariant in
+  let w = known.if-x-y-2.value in
+  let way : ((y ≤ x) × (w ≡ x - y)) ⊎ ((x < y) × (w ≡ x)) =
+    elim known.if-x-y-2.branch [
+      | inl way ↦ inl (way.if-x-y-2.is, way.value-is)
+      | inr way ↦ inr (way.if-x-y-2.is, way.value-is)
+    ] in
+  let (lt, same) = less-once x y c known.requires.unnamed-1 inv.0 inv.1 w way in
+  let (bound, step) = double-step w y c known.requires.unnamed-1 known.requires.unnamed-2 lt same in
+  let next : (i + 1) % 2 ^ 32 ≡ suc i = omega only (known.loop-i-test.is, known.ranges.e) in
+  let pow : c * 2 ≡ known.args.x0 * 2 ^ suc i = mul_assoc known.args.x0 (2 ^ i) 2 ∙ ap (λ n. known.args.x0 * n) (sym (pow-suc 2 i)) in
+  (rw known.x.is bound,
+    ap (λ n. n % y) known.x.is ∙ step ∙ ap (λ n. n % y) pow ∙ ap (λ n. known.args.x0 * 2 ^ n % y) (sym next))
+
+pub remainders-reduce-returns {𝓁} : remainders-reduce-returns-goal {𝓁}
+remainders-reduce-returns known =
+  let y = known.args.y in
+  let x = known.loop-i.x in
+  let inv = known.loop-i.invariant in
+  let w = known.if-x-y-3.value in
+  let way : ((y ≤ x) × (w ≡ x - y)) ⊎ ((x < y) × (w ≡ x)) =
+    elim known.if-x-y-3.branch [
+      | inl way ↦ inl (way.if-x-y-3.is, way.value-is)
+      | inr way ↦ inr (way.if-x-y-3.is, way.value-is)
+    ] in
+  let (lt, same) = less-once x y (known.args.x0 * 2 ^ known.loop-i.i) known.requires.unnamed-1 inv.0 inv.1 w way in
+  let at-end : known.loop-i.i ≡ known.args.e = omega only (known.loop-i.is-between, known.loop-i-test.is) in
+  sym (mod-eq_of_lt lt) ∙ same ∙ ap (λ n. known.args.x0 * 2 ^ n % y) at-end
+
+pub remainders-sig_exp-returns {𝓁} : remainders-sig_exp-returns-goal {𝓁}
+remainders-sig_exp-returns known =
+  let b = known.args.bits in
+  let field : known.field.result ≡ b / 2 ^ 52 = known.field.is in
+  let big : ltb b (2 ^ 52) ≡ false = grind only (field, known.if-field-eq0.is) in
+  let low : bit_and b 4503599627370495 ≡ b % 2 ^ 52 = low-mask 52 b in
+  let c : cond (ltb b (2 ^ 52)) b (2 ^ 52 + b % 2 ^ 52) ≡ 2 ^ 52 + b % 2 ^ 52 = rw big refl in
+  let sum : b % 2 ^ 52 + 1 * 2 ^ 52 % 2 ^ 64 ≡ 2 ^ 52 + b % 2 ^ 52 = omega only in
+  ap (λ n. n + 1 * 2 ^ 52 % 2 ^ 64) low ∙ sum ∙ sym c
+
+-- ---- Values
+
+-- The significand that sig_exp gives, with its hidden bit.
+abbrev pub sig : ℕ → ℕ
+sig u = cond (ltb u (2 ^ 52)) u (2 ^ 52 + u % 2 ^ 52)
+
+pub sig-below : (u : ℕ) → sig u < 2 ^ 53
+sig-below u = by (ltb u (2 ^ 52)) refl
+  where
+    by : (c : Bool) → ltb u (2 ^ 52) ≡ c → sig u < 2 ^ 53
+    by true h = rw h (grind only (h))
+    by false h = rw h (omega only (mod-lt u (two-pow-pos 52)))
+
+pub sig-pos : (u : ℕ) → 0 < u → 0 < sig u
+sig-pos u p = by (ltb u (2 ^ 52)) refl
+  where
+    by : (c : Bool) → ltb u (2 ^ 52) ≡ c → 0 < sig u
+    by true h = rw h p
+    by false h = rw h omega
+
+pub sig-normal : (u : ℕ) → 2 ^ 52 ≤ u → 2 ^ 52 ≤ sig u
+sig-normal u p =
+    let h : ltb u (2 ^ 52) ≡ false = grind only (p) in
+    rw h omega
+
+-- A finite pattern as the model's odd form, with the significand and exponent of sig_exp.
+mod _ (b : ℕ) (small : b < 2 ^ 64) where
+  pub fin-odd : b % 2 ^ 63 < 9218868437227405312
+      → of_bits binary64 b ≡ odd 53 (leb (2 ^ 63) b) (sig (b % 2 ^ 63)) (b % 2 ^ 63 / 2 ^ 52 - 1) 1074
+  fin-odd finite = by (b % 2 ^ 63 / 2 ^ 52) refl
+    where
+      by : (f : ℕ) → b % 2 ^ 63 / 2 ^ 52 ≡ f
+          → of_bits binary64 b ≡ odd 53 (leb (2 ^ 63) b) (sig (b % 2 ^ 63)) (b % 2 ^ 63 / 2 ^ 52 - 1) 1074
+      by zero field =
+          let low : b % 2 ^ 63 % 2 ^ 52 ≡ b % 2 ^ 52 = hid-mod binary64 b in
+          let lt : ltb (b % 2 ^ 63) (2 ^ 52) ≡ true = grind only (field) in
+          let u-is : b % 2 ^ 63 ≡ b % 2 ^ 52 = omega only (field, low, div-add-mod (b % 2 ^ 63) (2 ^ 52)) in
+          let sig-is : sig (b % 2 ^ 63) ≡ b % 2 ^ 52 = rw lt u-is in
+          let k-is : b % 2 ^ 63 / 2 ^ 52 - 1 ≡ 0 = omega only (field) in
+          of_bits-fields binary64 b ∙ ap (λ n. of_fields binary64 (leb (2 ^ 63) b) n (b % 2 ^ 52)) field
+            ∙ ap (λ n. odd 53 (leb (2 ^ 63) b) n 0 1074) (sym sig-is)
+            ∙ ap (λ n. odd 53 (leb (2 ^ 63) b) (sig (b % 2 ^ 63)) n 1074) (sym k-is)
+      by (suc k) field =
+          let low : b % 2 ^ 63 % 2 ^ 52 ≡ b % 2 ^ 52 = hid-mod binary64 b in
+          let lt : ltb (b % 2 ^ 63) (2 ^ 52) ≡ false = grind only (field) in
+          let sig-is : sig (b % 2 ^ 63) ≡ 2 ^ 52 + b % 2 ^ 52 = rw (lt, low) refl in
+          let k-is : b % 2 ^ 63 / 2 ^ 52 - 1 ≡ k = omega only (field) in
+          let below : suc k < 2047 = omega only (field, finite) in
+          ap (of_bits binary64) (normal-parts b small k field)
+            ∙ pattern-odd (leb (2 ^ 63) b) k (b % 2 ^ 52) (mod-lt b (two-pow-pos 52)) below
+            ∙ ap (λ n. odd 53 (leb (2 ^ 63) b) n k 1074) (sym sig-is)
+            ∙ ap (λ n. odd 53 (leb (2 ^ 63) b) (sig (b % 2 ^ 63)) n 1074) (sym k-is)
+
+  -- The pattern of a NaN.
+  pub nan-of : 9218868437227405312 < b % 2 ^ 63 → (a : Bool) × (q : Bool) × (p : ℕ) × (of_bits binary64 b ≡ nan a q p)
+  nan-of big =
+      let s = leb (2 ^ 63) b in
+      let t = b % 2 ^ 52 in
+      let low : b % 2 ^ 63 % 2 ^ 52 ≡ b % 2 ^ 52 = hid-mod binary64 b in
+      let top : b % 2 ^ 63 < 2 ^ 63 = mod-lt b (two-pow-pos 63) in
+      let field : b % 2 ^ 63 / 2 ^ 52 ≡ 2047 = omega only (big, top) in
+      let some : eqb t 0 ≡ false =
+        (eqb-eq-false_iff t 0).1 λ z. omega only (z, big, field, low, div-add-mod (b % 2 ^ 63) (2 ^ 52)) in
+      (s, leb (quiet binary64) t, t % quiet binary64,
+        of_bits-fields binary64 b ∙ ap (λ n. of_fields binary64 s n t) field
+          ∙ ap (λ c. cond c (inf s) (nan s (leb (quiet binary64) t) (t % quiet binary64))) some)
+
+  -- The pattern of an infinity.
+  pub inf-of : b % 2 ^ 63 ≡ 9218868437227405312 → of_bits binary64 b ≡ inf (leb (2 ^ 63) b)
+  inf-of is =
+      let s = leb (2 ^ 63) b in
+      let low : b % 2 ^ 63 % 2 ^ 52 ≡ b % 2 ^ 52 = hid-mod binary64 b in
+      let field : b % 2 ^ 63 / 2 ^ 52 ≡ 2047 = omega only (is) in
+      let none : b % 2 ^ 52 ≡ 0 = omega only (is, low) in
+      of_bits-fields binary64 b ∙ ap (λ n. of_fields binary64 s n (b % 2 ^ 52)) field
+        ∙ ap (λ n. of_fields binary64 s 2047 n) none
+
+  -- A zero.
+  pub zero-of : b % 2 ^ 63 ≡ 0 → of_bits binary64 b ≡ fin (leb (2 ^ 63) b) 0 (pos 0)
+  zero-of z =
+      let just : b ≡ cond (leb (2 ^ 63) b) (2 ^ 63) 0 = omega only (parts b small, z, hid-mod binary64 b) in
+      ap (of_bits binary64) just ∙ by-sign (leb (2 ^ 63) b)
+    where
+      by-sign : (c : Bool) → of_bits binary64 (cond c (2 ^ 63) 0) ≡ fin c 0 (pos 0)
+      by-sign true = refl
+      by-sign false = refl
+
+  pub sign-bits : bit_and b 9223372036854775808 ≡ cond (leb (2 ^ 63) b) (2 ^ 63) 0
+  sign-bits = bit_and-two-pow 63 b ∙ ap (λ c. cond c (2 ^ 63) 0) (top-bit 63 b small)
+
+-- The odd form is a fin, and canonical.
+pub odd-fin : (s : Bool) (q k : ℕ) → (m : ℕ) × (e : ℤ) × (odd 53 s q k 1074 ≡ fin s m e)
+odd-fin s zero k = (0, pos 0, refl)
+odd-fin s (suc q) k = (_, _, odd-is s (suc q) k omega)
+
+pub canon-odd : (s : Bool) (q k : ℕ) → canonicalize (odd 53 s q k 1074) ≡ odd 53 s q k 1074
+canon-odd s q k = let (m, e, is) = odd-fin s q k in ap canonicalize is ∙ sym is
+
+pub rem-nan : (x : Float) (a q : Bool) (p : ℕ) → rem binary64 x (nan a q p) ≡ canonical_nan
+rem-nan (nan _ _ _) a q p = refl
+rem-nan (inf _) a q p = refl
+rem-nan (fin _ _ _) a q p = refl
+
+pub rem-zero : (s : Bool) (q k : ℕ) (t : Bool) → rem binary64 (odd 53 s q k 1074) (fin t 0 (pos 0)) ≡ canonical_nan
+rem-zero s q k t = let (m, e, is) = odd-fin s q k in ap (λ z. rem binary64 z (fin t 0 (pos 0))) is
+
+pub rem-inf : (s : Bool) (q k : ℕ) (t : Bool) → rem binary64 (odd 53 s q k 1074) (inf t) ≡ odd 53 s q k 1074
+rem-inf s q k t = let (m, e, is) = odd-fin s q k in ap (λ z. rem binary64 z (inf t)) is ∙ sym is
+
+-- ---- The remainder of the values
+
+pub mul-mod-mul : (a b c : ℕ) → 0 < b → 0 < c → a * c % (b * c) ≡ a % b * c
+mul-mod-mul a b c pb pc =
+    let split : a * c ≡ b * c * (a / b) + a % b * c =
+      let d = ap (λ n. n * c) (sym (div-add-mod a b)) in omega only (d) in
+    let below : a % b * c < b * c = mul-lt-mul_of_pos_right (mod-lt a pb) pc in
+    ap (λ n. n % (b * c)) split ∙ mul-add-mod_self_left (b * c) (a / b) (a % b * c) ∙ mod-eq_of_lt below
+
+-- The two values cross-multiplied: z has the value a / c when it has A / B and A / B is a / c.
+pub cross : (z : Float) (s : Bool) (A B v c : ℕ) (m : ℕ) (e : ℤ) → 0 < B → 0 < c
+    → HasValue z s A B → A * c ≡ v * B → m * up e * c ≡ v * down e → HasValue z s (m * up e) (down e)
+cross (nan _ _ _) s A B v c m e pb pc h _ _ = absurd h
+cross (inf _) s A B v c m e pb pc h _ _ = absurd h
+cross (fin t M E) s A B v c m e pb pc (sign, h) h2 h3 =
+    let X = M * up E in
+    let Y = m * up e in
+    let a1 : X * down e * (B * c) ≡ A * c * down E * down e = omega only (ap (λ n. n * down e * c) h) in
+    let a2 : A * c * down E * down e ≡ v * B * down E * down e = ap (λ n. n * down E * down e) h2 in
+    let a3 : Y * down E * (B * c) ≡ v * down e * down E * B = omega only (ap (λ n. n * down E * B) h3) in
+    (sign, eq_of_mul-eq-mul_right (B * c) (mul-pos pb pc) (X * down e) (Y * down E) (omega only (a1, a2, a3)))
+
+-- The model's rounding of a remainder that fits: it is r.
+pub exact-is : (s : Bool) (A B q j : ℕ) (r : Float) → 0 < B → q < 2 ^ 53 → j ≤ 2045
+    → A * 2 ^ 1074 ≡ q * 2 ^ j * B → T (fits binary64 r) → HasValue r s (q * 2 ^ j) (2 ^ 1074)
+    → round binary64 s A B ≡ r
+exact-is s A B q j (nan _ _ _) pb short le exact fr hr = absurd hr
+exact-is s A B q j (inf _) pb short le exact fr hr = absurd hr
+exact-is s A B q j (fin t m e) pb short le exact fr (sign, hr) =
+    let range : q * 2 ^ j < 2 ^ 2098 =
+      let a : q * 2 ^ j < 2 ^ 53 * 2 ^ j = mul-lt-mul_of_pos_right short (two-pow-pos j) in
+      let b : 2 ^ 53 * 2 ^ j ≤ 2 ^ 53 * 2 ^ 2045 = mul-le-mul_left (2 ^ 53) (pow-le-pow_right {n = 2} omega le) in
+      let c : 2 ^ 53 * 2 ^ 2045 ≡ 2 ^ 2098 = sym (pow-add 2 53 2045) in
+      omega only (a, b, c) in
+    let near = round binary64 s A B in
+    let hn : HasValue near s A B = round_exact binary64 s A B q j pb short range exact in
+    let value : HasValue near s (m * up e) (down e) =
+      cross near s A B (q * 2 ^ j) (2 ^ 1074) m e pb (two-pow-pos 1074) hn exact hr in
+    let fs : T (fits binary64 (fin s m e)) = subst (λ u. T (fits binary64 (fin u m e))) sign fr in
+    same_value binary64 near s m e (round-fits binary64 s A B) fs value ∙ ap (λ u. fin u m e) (sym sign)
+
+-- rem on two values a / 2 ^ 1074 and b / 2 ^ 1074, with 0 < b: the remainder of a by b, when it fits.
+pub rem-is : (x y : Float) (s t : Bool) (a b : ℕ) (r : Float) (q j : ℕ) → 0 < b
+    → HasValue x s a (2 ^ 1074) → HasValue y t b (2 ^ 1074)
+    → a % b ≡ q * 2 ^ j → q < 2 ^ 53 → j ≤ 2045 → T (fits binary64 r) → HasValue r s (q * 2 ^ j) (2 ^ 1074)
+    → rem binary64 x y ≡ r
+rem-is (nan _ _ _) y s t a b r q j pb hx hy same short le fr hr = absurd hx
+rem-is (inf _) y s t a b r q j pb hx hy same short le fr hr = absurd hx
+rem-is (fin _ m e) (nan _ _ _) s t a b r q j pb hx hy same short le fr hr = absurd hy
+rem-is (fin _ m e) (inf _) s t a b r q j pb hx hy same short le fr hr = absurd hy
+rem-is (fin u m e) (fin w n d) s t a b r q j pb (sx, hx) (sy, hy) same short le fr hr =
+    let L = 2 ^ 1074 in
+    let pl : 0 < L = two-pow-pos 1074 in
+    let n-pos : 0 < n = pos-of n (up d * L) (b * down d) (omega only (hy)) (mul-pos pb (down_pos d)) in
+    let nz : eqb n 0 ≡ false = (eqb-eq-false_iff n 0).1 λ z. omega only (z, n-pos) in
+    let B = down e * down d in
+    let P = m * up e * down d in
+    let Q = n * up d * down e in
+    let pq : 0 < Q = mul-pos (mul-pos n-pos (up_pos d)) (down_pos e) in
+    let scaled : P % Q * L ≡ a % b * B =
+      let s1 : P % Q * L ≡ P * L % (Q * L) = sym (mul-mod-mul P Q L pq pl) in
+      let ep : P * L ≡ a * B = omega only (ap (λ k. k * down d) hx) in
+      let eq : Q * L ≡ b * B = omega only (ap (λ k. k * down e) hy) in
+      s1 ∙ ap (λ k. k % (Q * L)) ep ∙ ap (λ k. a * B % k) eq
+        ∙ mul-mod-mul a b B pb (mul-pos (down_pos e) (down_pos d)) in
+    let exact : P % Q * L ≡ q * 2 ^ j * B = scaled ∙ ap (λ k. k * B) same in
+    let step : rem binary64 (fin u m e) (fin w n d) ≡ cond (eqb n 0) canonical_nan (round binary64 u (P % Q) B) = refl in
+    step ∙ ap (λ c. cond c canonical_nan (round binary64 u (P % Q) B)) nz
+      ∙ ap (λ v. round binary64 v (P % Q) B) sx
+      ∙ exact-is s (P % Q) B q j r (mul-pos (down_pos e) (down_pos d)) short le exact fr hr
+  where
+    pos-of : (n k v : ℕ) → n * k ≡ v → 0 < v → 0 < n
+    pos-of zero k v e p = absurd (omega only (e, p))
+    pos-of (suc n) k v e p = omega only
+
+pub by-sign : (c : Bool) → of_bits binary64 (cond c (2 ^ 63) 0) ≡ fin c 0 (pos 0)
+by-sign true = refl
+by-sign false = refl
+
+-- x times 2 ^ kx modulo y times 2 ^ ky, by the remainder of the significands.
+pub vx-mod : (nx ny kx ky : ℕ) → ky ≤ kx → 0 < ny
+    → nx * 2 ^ kx % (ny * 2 ^ ky) ≡ nx * 2 ^ (kx - ky) % ny * 2 ^ ky
+vx-mod nx ny kx ky le p =
+    let split : nx * 2 ^ kx ≡ nx * 2 ^ (kx - ky) * 2 ^ ky =
+      let sum : kx - ky + ky ≡ kx = omega only (le) in
+      ap (λ n. nx * 2 ^ n) (sym sum) ∙ ap (λ n. nx * n) (pow-add 2 (kx - ky) ky) ∙ sym (mul_assoc nx (2 ^ (kx - ky)) (2 ^ ky)) in
+    ap (λ n. n % (ny * 2 ^ ky)) split ∙ mul-mod-mul (nx * 2 ^ (kx - ky)) ny (2 ^ ky) p (two-pow-pos ky)
+
+-- The pattern of a remainder R times 2 ^ e, R shifted by h: up to the hidden bit, or by e for a subnormal.
+pub repack : (s : Bool) (R e h : ℕ) → 0 < R → R < 2 ^ 53 → e ≤ 2045
+    → ((h ≡ e) × (e < 52 - log2 R)) ⊎ ((h ≡ 52 - log2 R) × (52 - log2 R ≤ e))
+    → (Q : ℕ) × (K : ℕ) × (Q * 2 ^ K ≡ R * 2 ^ e) × (R * 2 ^ h % 2 ^ 64 + (e - h) * 2 ^ 52 % 2 ^ 64 < 2 ^ 63)
+      × (of_bits binary64 (cond s (2 ^ 63) 0 + (R * 2 ^ h % 2 ^ 64 + (e - h) * 2 ^ 52 % 2 ^ 64)) ≡ odd 53 s Q K 1074)
+repack s R e h pr short le (inl (he, lt)) =
+    let l = log2 R in
+    let hi : R < 2 ^ suc l = lt-log2_self R in
+    let lo : 2 ^ l ≤ R = log2_self-le R pr in
+    let l52 : l < 53 = lt_of_pow-lt l 53 (omega only (lo, short)) in
+    let Q = R * 2 ^ e in
+    let qb : Q < 2 ^ 52 =
+      let a : Q < 2 ^ suc l * 2 ^ e = mul-lt-mul_of_pos_right hi (two-pow-pos e) in
+      let b : 2 ^ suc l * 2 ^ e ≡ 2 ^ (suc l + e) = sym (pow-add 2 (suc l) e) in
+      let c : 2 ^ (suc l + e) ≤ 2 ^ 52 = pow-le-pow_right {n = 2} omega {i = suc l + e} {j = 52} (omega only (lt, l52)) in
+      omega only (a, b, c) in
+    let bits : R * 2 ^ h % 2 ^ 64 + (e - h) * 2 ^ 52 % 2 ^ 64 ≡ Q =
+      ap (λ n. R * 2 ^ n % 2 ^ 64 + (e - n) * 2 ^ 52 % 2 ^ 64) he ∙ omega only (qb) in
+    let swap : cond s (2 ^ 63) 0 + Q ≡ Q + cond s (2 ^ 63) 0 = omega only in
+    let fields : of_bits binary64 (Q + cond s (2 ^ 63) 0) ≡ of_fields binary64 s (Q / 2 ^ 52) (Q % 2 ^ 52) =
+      of_bits-signed binary64 s Q (omega only (qb)) in
+    let f0 : Q / 2 ^ 52 ≡ 0 = omega only (qb) in
+    let t0 : Q % 2 ^ 52 ≡ Q = omega only (qb) in
+    (Q, 0, omega only, omega only (bits, qb),
+      ap (λ n. of_bits binary64 (cond s (2 ^ 63) 0 + n)) bits ∙ ap (of_bits binary64) swap ∙ fields
+        ∙ ap (λ n. of_fields binary64 s n (Q % 2 ^ 52)) f0 ∙ ap (λ n. of_fields binary64 s 0 n) t0)
+repack s R e h pr short le (inr (hr, ge)) =
+    let l = log2 R in
+    let hi : R < 2 ^ suc l = lt-log2_self R in
+    let lo : 2 ^ l ≤ R = log2_self-le R pr in
+    let l52 : l < 53 = lt_of_pow-lt l 53 (omega only (lo, short)) in
+    let Q = R * 2 ^ h in
+    let sum : l + h ≡ 52 = omega only (hr, l52) in
+    let qlo : 2 ^ 52 ≤ Q =
+      let a : 2 ^ l * 2 ^ h ≤ Q = native.Nat.mul-le-mul_right (2 ^ h) lo in
+      let b : 2 ^ l * 2 ^ h ≡ 2 ^ 52 = sym (pow-add 2 l h) ∙ ap (λ n. 2 ^ n) sum in
+      omega only (a, b) in
+    let qhi : Q < 2 ^ 53 =
+      let a : Q < 2 ^ suc l * 2 ^ h = mul-lt-mul_of_pos_right hi (two-pow-pos h) in
+      let sum1 : suc l + h ≡ 53 = omega only (sum) in
+      let b : 2 ^ suc l * 2 ^ h ≡ 2 ^ 53 = sym (pow-add 2 (suc l) h) ∙ ap (λ n. 2 ^ n) sum1 in
+      omega only (a, b) in
+    let K = e - h in
+    let bits : R * 2 ^ h % 2 ^ 64 + (e - h) * 2 ^ 52 % 2 ^ 64 ≡ suc K * 2 ^ 52 + (Q - 2 ^ 52) =
+      omega only (qlo, qhi, le) in
+    let pat = pattern-odd s K (Q - 2 ^ 52) (omega only (qhi, qlo)) (omega only (le)) in
+    let back : 2 ^ 52 + (Q - 2 ^ 52) ≡ Q = omega only (qlo) in
+    let swap : cond s (2 ^ 63) 0 + (suc K * 2 ^ 52 + (Q - 2 ^ 52)) ≡ suc K * 2 ^ 52 + (Q - 2 ^ 52) + cond s (2 ^ 63) 0 =
+      omega only in
+    let value : Q * 2 ^ K ≡ R * 2 ^ e =
+      let s2 : h + K ≡ e = omega only (hr, ge) in
+      mul_assoc R (2 ^ h) (2 ^ K) ∙ ap (λ n. R * n) (sym (pow-add 2 h K)) ∙ ap (λ n. R * 2 ^ n) s2 in
+    (Q, K, value, omega only (bits, qhi, le),
+      ap (λ n. of_bits binary64 (cond s (2 ^ 63) 0 + n)) bits ∙ ap (of_bits binary64) swap ∙ pat
+        ∙ ap (λ n. odd 53 s n K 1074) back)
+
+-- ---- What the goals share: x and y finite, y not zero
+
+mod _ (bx by : ℕ) (smx : bx < 2 ^ 64) (smy : by < 2 ^ 64) (x y : Float) (back-x : of_bits binary64 bx ≡ x)
+    (back-y : of_bits binary64 by ≡ y) (fx : bx % 2 ^ 63 < 9218868437227405312)
+    (fy : by % 2 ^ 63 < 9218868437227405312) (py : 0 < by % 2 ^ 63) where
+  pub x-odd : x ≡ odd 53 (leb (2 ^ 63) bx) (sig (bx % 2 ^ 63)) (bx % 2 ^ 63 / 2 ^ 52 - 1) 1074
+  x-odd = sym back-x ∙ fin-odd bx smx fx
+
+  pub hx-is : HasValue x (leb (2 ^ 63) bx) (sig (bx % 2 ^ 63) * 2 ^ (bx % 2 ^ 63 / 2 ^ 52 - 1)) (2 ^ 1074)
+  hx-is =
+      subst (λ z. HasValue z (leb (2 ^ 63) bx) (sig (bx % 2 ^ 63) * 2 ^ (bx % 2 ^ 63 / 2 ^ 52 - 1)) (2 ^ 1074)) (sym x-odd)
+        (odd_sign 53 (leb (2 ^ 63) bx) (sig (bx % 2 ^ 63)) (bx % 2 ^ 63 / 2 ^ 52 - 1) 1074)
+
+  pub hy-is : HasValue y (leb (2 ^ 63) by) (sig (by % 2 ^ 63) * 2 ^ (by % 2 ^ 63 / 2 ^ 52 - 1)) (2 ^ 1074)
+  hy-is =
+      let yo : y ≡ odd 53 (leb (2 ^ 63) by) (sig (by % 2 ^ 63)) (by % 2 ^ 63 / 2 ^ 52 - 1) 1074 = sym back-y ∙ fin-odd by smy fy in
+      subst (λ z. HasValue z (leb (2 ^ 63) by) (sig (by % 2 ^ 63) * 2 ^ (by % 2 ^ 63 / 2 ^ 52 - 1)) (2 ^ 1074)) (sym yo)
+        (odd_sign 53 (leb (2 ^ 63) by) (sig (by % 2 ^ 63)) (by % 2 ^ 63 / 2 ^ 52 - 1) 1074)
+
+  pub x-canon : canonicalize x ≡ x
+  x-canon = ap canonicalize x-odd ∙ canon-odd _ _ _ ∙ sym x-odd
+
+  pub x-fits : T (fits binary64 x)
+  x-fits = subst (λ z. T (fits binary64 z)) back-x (of_bits-fits binary64 bx)
+
+  pub fmod-fin : (r : Float) (q j : ℕ)
+      → sig (bx % 2 ^ 63) * 2 ^ (bx % 2 ^ 63 / 2 ^ 52 - 1) % (sig (by % 2 ^ 63) * 2 ^ (by % 2 ^ 63 / 2 ^ 52 - 1)) ≡ q * 2 ^ j
+      → q < 2 ^ 53 → j ≤ 2045 → T (fits binary64 r) → HasValue r (leb (2 ^ 63) bx) (q * 2 ^ j) (2 ^ 1074)
+      → rem binary64 x y ≡ r
+  fmod-fin r q j same short le fr hr =
+      rem-is x y (leb (2 ^ 63) bx) (leb (2 ^ 63) by) _ _ r q j
+        (mul-pos (sig-pos (by % 2 ^ 63) py) (two-pow-pos _)) hx-is hy-is same short le fr hr
+
+  pub r-facts : (num div ex ey R : ℕ) → num ≡ sig (bx % 2 ^ 63) → div ≡ sig (by % 2 ^ 63)
+      → ex ≡ bx % 2 ^ 63 / 2 ^ 52 - 1 → ey ≡ by % 2 ^ 63 / 2 ^ 52 - 1 → ey ≤ ex → R ≡ num * 2 ^ (ex - ey) % div
+      → (R < 2 ^ 53) × (ey ≤ 2045)
+        × (sig (bx % 2 ^ 63) * 2 ^ (bx % 2 ^ 63 / 2 ^ 52 - 1) % (sig (by % 2 ^ 63) * 2 ^ (by % 2 ^ 63 / 2 ^ 52 - 1)) ≡ R * 2 ^ ey)
+  r-facts num div ex ey R n-is d-is x-is y-is le r-is =
+      let pd : 0 < div = rw d-is (sig-pos (by % 2 ^ 63) py) in
+      let below : R < 2 ^ 53 = omega only (r-is, mod-lt (num * 2 ^ (ex - ey)) pd, d-is, sig-below (by % 2 ^ 63)) in
+      let v = vx-mod num div ex ey le pd in
+      (below, omega only (y-is, fy),
+        ap (λ n. n * 2 ^ (bx % 2 ^ 63 / 2 ^ 52 - 1) % (sig (by % 2 ^ 63) * 2 ^ (by % 2 ^ 63 / 2 ^ 52 - 1))) (sym n-is)
+          ∙ ap (λ n. num * 2 ^ n % (sig (by % 2 ^ 63) * 2 ^ (by % 2 ^ 63 / 2 ^ 52 - 1))) (sym x-is)
+          ∙ ap (λ n. num * 2 ^ ex % (n * 2 ^ (by % 2 ^ 63 / 2 ^ 52 - 1))) (sym d-is)
+          ∙ ap (λ n. num * 2 ^ ex % (div * 2 ^ n)) (sym y-is) ∙ v ∙ ap (λ n. n * 2 ^ ey) (sym r-is))
+
+pub cond-le : (c : Bool) → cond c (2 ^ 63) 0 ≤ 2 ^ 63
+cond-le true = omega
+cond-le false = omega
+
+-- ---- The goals
+
+pub remainders-fmod-returns-then-ux-gt9218868437227405312 {𝓁} : remainders-fmod-returns-then-ux-gt9218868437227405312-goal {𝓁}
+remainders-fmod-returns-then-ux-gt9218868437227405312 known =
+  let bx = known.to_bits-ix.result in
+  let x = known.args.x in
+  let y = known.args.y in
+  let back-x : of_bits binary64 bx ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary64 x known.ranges.x.0) in
+  let ux-is : known.ux.result ≡ bx % 2 ^ 63 = known.ux.is ∙ low-mask 63 bx in
+  let (a, q, p, xn) = nan-of bx known.to_bits-ix.range (omega only (ux-is, known.if-ux-gt9218868437227405312.is)) in
+  let xe : x ≡ nan a q p = sym back-x ∙ xn in
+  ap canonicalize xe ∙ sym (ap (λ z. rem binary64 z y) xe)
+
+pub remainders-fmod-returns-then-uy-gt9218868437227405312 {𝓁} : remainders-fmod-returns-then-uy-gt9218868437227405312-goal {𝓁}
+remainders-fmod-returns-then-uy-gt9218868437227405312 known =
+  let by = known.to_bits-iy.result in
+  let x = known.args.x in
+  let y = known.args.y in
+  let back-y : of_bits binary64 by ≡ y = rw known.to_bits-iy.ensures.value (of_bits-to_bits binary64 y known.ranges.y.0) in
+  let uy-is : known.uy.result ≡ by % 2 ^ 63 = known.uy.is ∙ low-mask 63 by in
+  let (a, q, p, yn) = nan-of by known.to_bits-iy.range (omega only (uy-is, known.if-uy-gt9218868437227405312.is)) in
+  let ye : y ≡ nan a q p = sym back-y ∙ yn in
+  ap canonicalize ye ∙ sym (rem-nan x a q p) ∙ ap (rem binary64 x) (sym ye)
+
+pub remainders-fmod-returns-then-ux-eq9218868437227405312 {𝓁} : remainders-fmod-returns-then-ux-eq9218868437227405312-goal {𝓁}
+remainders-fmod-returns-then-ux-eq9218868437227405312 known =
+  let bx = known.to_bits-ix.result in
+  let x = known.args.x in
+  let y = known.args.y in
+  let back-x : of_bits binary64 bx ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary64 x known.ranges.x.0) in
+  let ux-is : known.ux.result ≡ bx % 2 ^ 63 = known.ux.is ∙ low-mask 63 bx in
+  let xe : x ≡ inf (leb (2 ^ 63) bx) =
+    sym back-x ∙ inf-of bx known.to_bits-ix.range (sym ux-is ∙ known.if-ux-eq9218868437227405312.is) in
+  let made : canonicalize (of_bits binary64 9221120237041090560) ≡ canonical_nan = refl in
+  ap canonicalize known.from_bits.ensures.value ∙ made ∙ sym (ap (λ z. rem binary64 z y) xe)
+
+pub remainders-fmod-returns-then-uy-eq0 {𝓁} : remainders-fmod-returns-then-uy-eq0-goal {𝓁}
+remainders-fmod-returns-then-uy-eq0 known =
+  let bx = known.to_bits-ix.result in
+  let by = known.to_bits-iy.result in
+  let x = known.args.x in
+  let y = known.args.y in
+  let back-x : of_bits binary64 bx ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary64 x known.ranges.x.0) in
+  let back-y : of_bits binary64 by ≡ y = rw known.to_bits-iy.ensures.value (of_bits-to_bits binary64 y known.ranges.y.0) in
+  let ux-is : known.ux.result ≡ bx % 2 ^ 63 = known.ux.is ∙ low-mask 63 bx in
+  let uy-is : known.uy.result ≡ by % 2 ^ 63 = known.uy.is ∙ low-mask 63 by in
+  let fx : bx % 2 ^ 63 < 9218868437227405312 =
+    omega only (ux-is, known.if-ux-gt9218868437227405312.is, known.if-ux-eq9218868437227405312.is) in
+  let xo : x ≡ odd 53 (leb (2 ^ 63) bx) (sig (bx % 2 ^ 63)) (bx % 2 ^ 63 / 2 ^ 52 - 1) 1074 =
+    sym back-x ∙ fin-odd bx known.to_bits-ix.range fx in
+  let ye : y ≡ fin (leb (2 ^ 63) by) 0 (pos 0) =
+    sym back-y ∙ zero-of by known.to_bits-iy.range (sym uy-is ∙ known.if-uy-eq0.is) in
+  let made : canonicalize (of_bits binary64 9221120237041090560) ≡ canonical_nan = refl in
+  ap canonicalize known.from_bits-then-uy-eq0.ensures.value ∙ made
+    ∙ sym (ap (λ z. rem binary64 z y) xo ∙ ap (rem binary64 (odd 53 (leb (2 ^ 63) bx) (sig (bx % 2 ^ 63)) (bx % 2 ^ 63 / 2 ^ 52 - 1) 1074)) ye
+      ∙ rem-zero _ _ _ _)
+
+pub remainders-fmod-returns-then-uy-eq9218868437227405312 {𝓁} : remainders-fmod-returns-then-uy-eq9218868437227405312-goal {𝓁}
+remainders-fmod-returns-then-uy-eq9218868437227405312 known =
+  let bx = known.to_bits-ix.result in
+  let by = known.to_bits-iy.result in
+  let x = known.args.x in
+  let y = known.args.y in
+  let back-x : of_bits binary64 bx ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary64 x known.ranges.x.0) in
+  let back-y : of_bits binary64 by ≡ y = rw known.to_bits-iy.ensures.value (of_bits-to_bits binary64 y known.ranges.y.0) in
+  let ux-is : known.ux.result ≡ bx % 2 ^ 63 = known.ux.is ∙ low-mask 63 bx in
+  let uy-is : known.uy.result ≡ by % 2 ^ 63 = known.uy.is ∙ low-mask 63 by in
+  let fx : bx % 2 ^ 63 < 9218868437227405312 =
+    omega only (ux-is, known.if-ux-gt9218868437227405312.is, known.if-ux-eq9218868437227405312.is) in
+  let o = odd 53 (leb (2 ^ 63) bx) (sig (bx % 2 ^ 63)) (bx % 2 ^ 63 / 2 ^ 52 - 1) 1074 in
+  let xo : x ≡ o = sym back-x ∙ fin-odd bx known.to_bits-ix.range fx in
+  let ye : y ≡ inf (leb (2 ^ 63) by) =
+    sym back-y ∙ inf-of by known.to_bits-iy.range (sym uy-is ∙ known.if-uy-eq9218868437227405312.is) in
+  ap canonicalize xo ∙ canon-odd _ _ _ ∙ sym (ap (λ z. rem binary64 z y) xo ∙ ap (rem binary64 o) ye ∙ rem-inf _ _ _ _)
+
+pub remainders-fmod-returns-then-ex-ey {𝓁} : remainders-fmod-returns-then-ex-ey-goal {𝓁}
+remainders-fmod-returns-then-ex-ey known =
+  let bx = known.to_bits-ix.result in
+  let by = known.to_bits-iy.result in
+  let x = known.args.x in
+  let y = known.args.y in
+  let smx = known.to_bits-ix.range in
+  let smy = known.to_bits-iy.range in
+  let back-x : of_bits binary64 bx ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary64 x known.ranges.x.0) in
+  let back-y : of_bits binary64 by ≡ y = rw known.to_bits-iy.ensures.value (of_bits-to_bits binary64 y known.ranges.y.0) in
+  let ux-is : known.ux.result ≡ bx % 2 ^ 63 = known.ux.is ∙ low-mask 63 bx in
+  let uy-is : known.uy.result ≡ by % 2 ^ 63 = known.uy.is ∙ low-mask 63 by in
+  let fx : bx % 2 ^ 63 < 9218868437227405312 =
+    omega only (ux-is, known.if-ux-gt9218868437227405312.is, known.if-ux-eq9218868437227405312.is) in
+  let fy : by % 2 ^ 63 < 9218868437227405312 =
+    omega only (uy-is, known.if-uy-gt9218868437227405312.is, known.if-uy-eq9218868437227405312.is) in
+  let py : 0 < by % 2 ^ 63 = omega only (uy-is, known.if-uy-eq0.is) in
+  let nx = sig (bx % 2 ^ 63) in
+  let ny = sig (by % 2 ^ 63) in
+  let kx = bx % 2 ^ 63 / 2 ^ 52 - 1 in
+  let ky = by % 2 ^ 63 / 2 ^ 52 - 1 in
+  let ex-is : known.sig_exp-num.result.1 ≡ kx = known.sig_exp-num.ensures.unnamed-2 ∙ ap (λ u. u / 2 ^ 52 - 1) ux-is in
+  let ey-is : known.sig_exp-div.result.1 ≡ ky = known.sig_exp-div.ensures.unnamed-2 ∙ ap (λ u. u / 2 ^ 52 - 1) uy-is in
+  let lt : kx < ky = omega only (ex-is, ey-is, known.if-ex-ey.is) in
+  let normal : 2 ^ 52 ≤ ny = sig-normal (by % 2 ^ 63) (omega only (lt)) in
+  let below : nx * 2 ^ kx < ny * 2 ^ ky =
+    let a : nx * 2 ^ kx < 2 ^ 53 * 2 ^ kx = mul-lt-mul_of_pos_right (sig-below (bx % 2 ^ 63)) (two-pow-pos kx) in
+    let sw : 53 + kx ≡ 52 + suc kx = omega only in
+    let b : 2 ^ 53 * 2 ^ kx ≡ 2 ^ 52 * 2 ^ suc kx =
+      sym (pow-add 2 53 kx) ∙ ap (λ n. 2 ^ n) sw ∙ pow-add 2 52 (suc kx) in
+    let c : 2 ^ 52 * 2 ^ suc kx ≤ 2 ^ 52 * 2 ^ ky = mul-le-mul_left (2 ^ 52) (pow-le-pow_right {n = 2} omega lt) in
+    let d : 2 ^ 52 * 2 ^ ky ≤ ny * 2 ^ ky = native.Nat.mul-le-mul_right (2 ^ ky) normal in
+    omega only (a, b, c, d) in
+  let same : nx * 2 ^ kx % (ny * 2 ^ ky) ≡ nx * 2 ^ kx = mod-eq_of_lt below in
+  let hx = hx-is bx by smx smy x y back-x back-y fx fy py in
+  x-canon bx by smx smy x y back-x back-y fx fy py
+    ∙ sym (fmod-fin bx by smx smy x y back-x back-y fx fy py x nx kx same (sig-below (bx % 2 ^ 63)) (omega only (fx))
+      (x-fits bx by smx smy x y back-x back-y fx fy py) hx)
+
+pub remainders-fmod-returns-then-rem-eq0 {𝓁} : remainders-fmod-returns-then-rem-eq0-goal {𝓁}
+remainders-fmod-returns-then-rem-eq0 known =
+  let bx = known.to_bits-ix.result in
+  let by = known.to_bits-iy.result in
+  let x = known.args.x in
+  let y = known.args.y in
+  let smx = known.to_bits-ix.range in
+  let smy = known.to_bits-iy.range in
+  let back-x : of_bits binary64 bx ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary64 x known.ranges.x.0) in
+  let back-y : of_bits binary64 by ≡ y = rw known.to_bits-iy.ensures.value (of_bits-to_bits binary64 y known.ranges.y.0) in
+  let ux-is : known.ux.result ≡ bx % 2 ^ 63 = known.ux.is ∙ low-mask 63 bx in
+  let uy-is : known.uy.result ≡ by % 2 ^ 63 = known.uy.is ∙ low-mask 63 by in
+  let fx : bx % 2 ^ 63 < 9218868437227405312 =
+    omega only (ux-is, known.if-ux-gt9218868437227405312.is, known.if-ux-eq9218868437227405312.is) in
+  let fy : by % 2 ^ 63 < 9218868437227405312 =
+    omega only (uy-is, known.if-uy-gt9218868437227405312.is, known.if-uy-eq9218868437227405312.is) in
+  let py : 0 < by % 2 ^ 63 = omega only (uy-is, known.if-uy-eq0.is) in
+  let n-is : known.sig_exp-num.result.0 ≡ sig (bx % 2 ^ 63) = known.sig_exp-num.ensures.value ∙ ap sig ux-is in
+  let d-is : known.sig_exp-div.result.0 ≡ sig (by % 2 ^ 63) = known.sig_exp-div.ensures.value ∙ ap sig uy-is in
+  let x-is : known.sig_exp-num.result.1 ≡ bx % 2 ^ 63 / 2 ^ 52 - 1 =
+    known.sig_exp-num.ensures.unnamed-2 ∙ ap (λ u. u / 2 ^ 52 - 1) ux-is in
+  let y-is : known.sig_exp-div.result.1 ≡ by % 2 ^ 63 / 2 ^ 52 - 1 =
+    known.sig_exp-div.ensures.unnamed-2 ∙ ap (λ u. u / 2 ^ 52 - 1) uy-is in
+  let R = known.reduce-rem.result in
+  let (short, ey-le, vmod) =
+    r-facts bx by smx smy x y back-x back-y fx fy py known.sig_exp-num.result.0 known.sig_exp-div.result.0
+      known.sig_exp-num.result.1 known.sig_exp-div.result.1 R n-is d-is x-is y-is known.if-ex-ey.is
+      known.reduce-rem.ensures.value in
+  let s = leb (2 ^ 63) bx in
+  let zero : R * 2 ^ known.sig_exp-div.result.1 ≡ 0 * 2 ^ 0 =
+    ap (λ n. n * 2 ^ known.sig_exp-div.result.1) known.if-rem-eq0.is ∙ omega only in
+  let r = fin s 0 (pos 0) in
+  let r-is : of_bits binary64 known.sx.result ≡ r = ap (of_bits binary64) (known.sx.is ∙ sign-bits bx smx) ∙ by-sign s in
+  let fr : T (fits binary64 r) = subst (λ z. T (fits binary64 z)) r-is (of_bits-fits binary64 known.sx.result) in
+  let hr : HasValue r s (0 * 2 ^ 0) (2 ^ 1074) = odd_sign 53 s 0 0 1074 in
+  ap canonicalize (known.from_bits-then-rem-eq0.ensures.value ∙ r-is)
+    ∙ sym (fmod-fin bx by smx smy x y back-x back-y fx fy py r 0 0 (vmod ∙ zero) omega omega fr hr)
+
+pub remainders-fmod-overflow_sub-room {𝓁} : remainders-fmod-overflow_sub-room-goal {𝓁}
+remainders-fmod-overflow_sub-room known =
+  let bx = known.to_bits-ix.result in
+  let by = known.to_bits-iy.result in
+  let x = known.args.x in
+  let y = known.args.y in
+  let smx = known.to_bits-ix.range in
+  let smy = known.to_bits-iy.range in
+  let back-x : of_bits binary64 bx ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary64 x known.ranges.x.0) in
+  let back-y : of_bits binary64 by ≡ y = rw known.to_bits-iy.ensures.value (of_bits-to_bits binary64 y known.ranges.y.0) in
+  let ux-is : known.ux.result ≡ bx % 2 ^ 63 = known.ux.is ∙ low-mask 63 bx in
+  let uy-is : known.uy.result ≡ by % 2 ^ 63 = known.uy.is ∙ low-mask 63 by in
+  let fx : bx % 2 ^ 63 < 9218868437227405312 =
+    omega only (ux-is, known.if-ux-gt9218868437227405312.is, known.if-ux-eq9218868437227405312.is) in
+  let fy : by % 2 ^ 63 < 9218868437227405312 =
+    omega only (uy-is, known.if-uy-gt9218868437227405312.is, known.if-uy-eq9218868437227405312.is) in
+  let py : 0 < by % 2 ^ 63 = omega only (uy-is, known.if-uy-eq0.is) in
+  let n-is : known.sig_exp-num.result.0 ≡ sig (bx % 2 ^ 63) = known.sig_exp-num.ensures.value ∙ ap sig ux-is in
+  let d-is : known.sig_exp-div.result.0 ≡ sig (by % 2 ^ 63) = known.sig_exp-div.ensures.value ∙ ap sig uy-is in
+  let x-is : known.sig_exp-num.result.1 ≡ bx % 2 ^ 63 / 2 ^ 52 - 1 =
+    known.sig_exp-num.ensures.unnamed-2 ∙ ap (λ u. u / 2 ^ 52 - 1) ux-is in
+  let y-is : known.sig_exp-div.result.1 ≡ by % 2 ^ 63 / 2 ^ 52 - 1 =
+    known.sig_exp-div.ensures.unnamed-2 ∙ ap (λ u. u / 2 ^ 52 - 1) uy-is in
+  let R = known.reduce-rem.result in
+  let (short, ey-le, vmod) =
+    r-facts bx by smx smy x y back-x back-y fx fy py known.sig_exp-num.result.0 known.sig_exp-div.result.0
+      known.sig_exp-num.result.1 known.sig_exp-div.result.1 R n-is d-is x-is y-is known.if-ex-ey.is
+      known.reduce-rem.ensures.value in
+  let s = leb (2 ^ 63) bx in
+  let pr : 0 < R = omega only (known.if-rem-eq0.is) in
+  let width = known.leading_zeros.ensures.value.above_one pr in
+  let lo : 2 ^ log2 R ≤ R = log2_self-le R pr in
+  let l53 : log2 R < 53 = lt_of_pow-lt (log2 R) 53 (omega only (lo, short)) in
+  let log-is : known.log.result ≡ log2 R = omega only (known.log.is, width) in
+  omega only (log-is, l53)
+
+pub remainders-fmod-overflow_add-bits {𝓁} : remainders-fmod-overflow_add-bits-goal {𝓁}
+remainders-fmod-overflow_add-bits known =
+  let bx = known.to_bits-ix.result in
+  let by = known.to_bits-iy.result in
+  let x = known.args.x in
+  let y = known.args.y in
+  let smx = known.to_bits-ix.range in
+  let smy = known.to_bits-iy.range in
+  let back-x : of_bits binary64 bx ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary64 x known.ranges.x.0) in
+  let back-y : of_bits binary64 by ≡ y = rw known.to_bits-iy.ensures.value (of_bits-to_bits binary64 y known.ranges.y.0) in
+  let ux-is : known.ux.result ≡ bx % 2 ^ 63 = known.ux.is ∙ low-mask 63 bx in
+  let uy-is : known.uy.result ≡ by % 2 ^ 63 = known.uy.is ∙ low-mask 63 by in
+  let fx : bx % 2 ^ 63 < 9218868437227405312 =
+    omega only (ux-is, known.if-ux-gt9218868437227405312.is, known.if-ux-eq9218868437227405312.is) in
+  let fy : by % 2 ^ 63 < 9218868437227405312 =
+    omega only (uy-is, known.if-uy-gt9218868437227405312.is, known.if-uy-eq9218868437227405312.is) in
+  let py : 0 < by % 2 ^ 63 = omega only (uy-is, known.if-uy-eq0.is) in
+  let n-is : known.sig_exp-num.result.0 ≡ sig (bx % 2 ^ 63) = known.sig_exp-num.ensures.value ∙ ap sig ux-is in
+  let d-is : known.sig_exp-div.result.0 ≡ sig (by % 2 ^ 63) = known.sig_exp-div.ensures.value ∙ ap sig uy-is in
+  let x-is : known.sig_exp-num.result.1 ≡ bx % 2 ^ 63 / 2 ^ 52 - 1 =
+    known.sig_exp-num.ensures.unnamed-2 ∙ ap (λ u. u / 2 ^ 52 - 1) ux-is in
+  let y-is : known.sig_exp-div.result.1 ≡ by % 2 ^ 63 / 2 ^ 52 - 1 =
+    known.sig_exp-div.ensures.unnamed-2 ∙ ap (λ u. u / 2 ^ 52 - 1) uy-is in
+  let R = known.reduce-rem.result in
+  let (short, ey-le, vmod) =
+    r-facts bx by smx smy x y back-x back-y fx fy py known.sig_exp-num.result.0 known.sig_exp-div.result.0
+      known.sig_exp-num.result.1 known.sig_exp-div.result.1 R n-is d-is x-is y-is known.if-ex-ey.is
+      known.reduce-rem.ensures.value in
+  let s = leb (2 ^ 63) bx in
+  let pr : 0 < R = omega only (known.if-rem-eq0.is) in
+  let width = known.leading_zeros.ensures.value.above_one pr in
+  let lo : 2 ^ log2 R ≤ R = log2_self-le R pr in
+  let l53 : log2 R < 53 = lt_of_pow-lt (log2 R) 53 (omega only (lo, short)) in
+  let log-is : known.log.result ≡ log2 R = omega only (known.log.is, width) in
+  let ey = known.sig_exp-div.result.1 in
+  let h = known.if-ey-room.shift in
+  let room-is : known.room.result ≡ 52 - log2 R = known.room.is ∙ ap (λ n. 52 - n) log-is in
+  let way : ((h ≡ ey) × (ey < 52 - log2 R)) ⊎ ((h ≡ 52 - log2 R) × (52 - log2 R ≤ ey)) =
+    elim known.if-ey-room.branch [
+      | inl way ↦ inl (way.shift-is, omega only (room-is, way.if-ey-room.is))
+      | inr way ↦ inr (way.shift-is ∙ room-is, omega only (room-is, way.if-ey-room.is))
+    ] in
+  let (Q, K, val, bnd, pat) = repack s R ey h pr short ey-le way in
+  omega only (bnd)
+
+pub remainders-fmod-overflow_add-result {𝓁} : remainders-fmod-overflow_add-result-goal {𝓁}
+remainders-fmod-overflow_add-result known =
+  let bx = known.to_bits-ix.result in
+  let by = known.to_bits-iy.result in
+  let x = known.args.x in
+  let y = known.args.y in
+  let smx = known.to_bits-ix.range in
+  let smy = known.to_bits-iy.range in
+  let back-x : of_bits binary64 bx ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary64 x known.ranges.x.0) in
+  let back-y : of_bits binary64 by ≡ y = rw known.to_bits-iy.ensures.value (of_bits-to_bits binary64 y known.ranges.y.0) in
+  let ux-is : known.ux.result ≡ bx % 2 ^ 63 = known.ux.is ∙ low-mask 63 bx in
+  let uy-is : known.uy.result ≡ by % 2 ^ 63 = known.uy.is ∙ low-mask 63 by in
+  let fx : bx % 2 ^ 63 < 9218868437227405312 =
+    omega only (ux-is, known.if-ux-gt9218868437227405312.is, known.if-ux-eq9218868437227405312.is) in
+  let fy : by % 2 ^ 63 < 9218868437227405312 =
+    omega only (uy-is, known.if-uy-gt9218868437227405312.is, known.if-uy-eq9218868437227405312.is) in
+  let py : 0 < by % 2 ^ 63 = omega only (uy-is, known.if-uy-eq0.is) in
+  let n-is : known.sig_exp-num.result.0 ≡ sig (bx % 2 ^ 63) = known.sig_exp-num.ensures.value ∙ ap sig ux-is in
+  let d-is : known.sig_exp-div.result.0 ≡ sig (by % 2 ^ 63) = known.sig_exp-div.ensures.value ∙ ap sig uy-is in
+  let x-is : known.sig_exp-num.result.1 ≡ bx % 2 ^ 63 / 2 ^ 52 - 1 =
+    known.sig_exp-num.ensures.unnamed-2 ∙ ap (λ u. u / 2 ^ 52 - 1) ux-is in
+  let y-is : known.sig_exp-div.result.1 ≡ by % 2 ^ 63 / 2 ^ 52 - 1 =
+    known.sig_exp-div.ensures.unnamed-2 ∙ ap (λ u. u / 2 ^ 52 - 1) uy-is in
+  let R = known.reduce-rem.result in
+  let (short, ey-le, vmod) =
+    r-facts bx by smx smy x y back-x back-y fx fy py known.sig_exp-num.result.0 known.sig_exp-div.result.0
+      known.sig_exp-num.result.1 known.sig_exp-div.result.1 R n-is d-is x-is y-is known.if-ex-ey.is
+      known.reduce-rem.ensures.value in
+  let s = leb (2 ^ 63) bx in
+  let pr : 0 < R = omega only (known.if-rem-eq0.is) in
+  let width = known.leading_zeros.ensures.value.above_one pr in
+  let lo : 2 ^ log2 R ≤ R = log2_self-le R pr in
+  let l53 : log2 R < 53 = lt_of_pow-lt (log2 R) 53 (omega only (lo, short)) in
+  let log-is : known.log.result ≡ log2 R = omega only (known.log.is, width) in
+  let ey = known.sig_exp-div.result.1 in
+  let h = known.if-ey-room.shift in
+  let room-is : known.room.result ≡ 52 - log2 R = known.room.is ∙ ap (λ n. 52 - n) log-is in
+  let way : ((h ≡ ey) × (ey < 52 - log2 R)) ⊎ ((h ≡ 52 - log2 R) × (52 - log2 R ≤ ey)) =
+    elim known.if-ey-room.branch [
+      | inl way ↦ inl (way.shift-is, omega only (room-is, way.if-ey-room.is))
+      | inr way ↦ inr (way.shift-is ∙ room-is, omega only (room-is, way.if-ey-room.is))
+    ] in
+  let (Q, K, val, bnd, pat) = repack s R ey h pr short ey-le way in
+  let sx-is : known.sx.result ≡ cond s (2 ^ 63) 0 = known.sx.is ∙ sign-bits bx smx in
+  omega only (bnd, known.bits.is, sx-is, cond-le s)
+
+pub remainders-fmod-returns {𝓁} : remainders-fmod-returns-goal {𝓁}
+remainders-fmod-returns known =
+  let bx = known.to_bits-ix.result in
+  let by = known.to_bits-iy.result in
+  let x = known.args.x in
+  let y = known.args.y in
+  let smx = known.to_bits-ix.range in
+  let smy = known.to_bits-iy.range in
+  let back-x : of_bits binary64 bx ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary64 x known.ranges.x.0) in
+  let back-y : of_bits binary64 by ≡ y = rw known.to_bits-iy.ensures.value (of_bits-to_bits binary64 y known.ranges.y.0) in
+  let ux-is : known.ux.result ≡ bx % 2 ^ 63 = known.ux.is ∙ low-mask 63 bx in
+  let uy-is : known.uy.result ≡ by % 2 ^ 63 = known.uy.is ∙ low-mask 63 by in
+  let fx : bx % 2 ^ 63 < 9218868437227405312 =
+    omega only (ux-is, known.if-ux-gt9218868437227405312.is, known.if-ux-eq9218868437227405312.is) in
+  let fy : by % 2 ^ 63 < 9218868437227405312 =
+    omega only (uy-is, known.if-uy-gt9218868437227405312.is, known.if-uy-eq9218868437227405312.is) in
+  let py : 0 < by % 2 ^ 63 = omega only (uy-is, known.if-uy-eq0.is) in
+  let n-is : known.sig_exp-num.result.0 ≡ sig (bx % 2 ^ 63) = known.sig_exp-num.ensures.value ∙ ap sig ux-is in
+  let d-is : known.sig_exp-div.result.0 ≡ sig (by % 2 ^ 63) = known.sig_exp-div.ensures.value ∙ ap sig uy-is in
+  let x-is : known.sig_exp-num.result.1 ≡ bx % 2 ^ 63 / 2 ^ 52 - 1 =
+    known.sig_exp-num.ensures.unnamed-2 ∙ ap (λ u. u / 2 ^ 52 - 1) ux-is in
+  let y-is : known.sig_exp-div.result.1 ≡ by % 2 ^ 63 / 2 ^ 52 - 1 =
+    known.sig_exp-div.ensures.unnamed-2 ∙ ap (λ u. u / 2 ^ 52 - 1) uy-is in
+  let R = known.reduce-rem.result in
+  let (short, ey-le, vmod) =
+    r-facts bx by smx smy x y back-x back-y fx fy py known.sig_exp-num.result.0 known.sig_exp-div.result.0
+      known.sig_exp-num.result.1 known.sig_exp-div.result.1 R n-is d-is x-is y-is known.if-ex-ey.is
+      known.reduce-rem.ensures.value in
+  let s = leb (2 ^ 63) bx in
+  let pr : 0 < R = omega only (known.if-rem-eq0.is) in
+  let width = known.leading_zeros.ensures.value.above_one pr in
+  let lo : 2 ^ log2 R ≤ R = log2_self-le R pr in
+  let l53 : log2 R < 53 = lt_of_pow-lt (log2 R) 53 (omega only (lo, short)) in
+  let log-is : known.log.result ≡ log2 R = omega only (known.log.is, width) in
+  let ey = known.sig_exp-div.result.1 in
+  let h = known.if-ey-room.shift in
+  let room-is : known.room.result ≡ 52 - log2 R = known.room.is ∙ ap (λ n. 52 - n) log-is in
+  let way : ((h ≡ ey) × (ey < 52 - log2 R)) ⊎ ((h ≡ 52 - log2 R) × (52 - log2 R ≤ ey)) =
+    elim known.if-ey-room.branch [
+      | inl way ↦ inl (way.shift-is, omega only (room-is, way.if-ey-room.is))
+      | inr way ↦ inr (way.shift-is ∙ room-is, omega only (room-is, way.if-ey-room.is))
+    ] in
+  let (Q, K, val, bnd, pat) = repack s R ey h pr short ey-le way in
+  let sx-is : known.sx.result ≡ cond s (2 ^ 63) 0 = known.sx.is ∙ sign-bits bx smx in
+  let r = odd 53 s Q K 1074 in
+  let r-is : of_bits binary64 (known.sx.result + known.bits.result) ≡ r =
+    ap (λ n. of_bits binary64 (n + known.bits.result)) sx-is ∙ ap (λ n. of_bits binary64 (cond s (2 ^ 63) 0 + n)) known.bits.is
+      ∙ pat in
+  let fr : T (fits binary64 r) = subst (λ z. T (fits binary64 z)) r-is (of_bits-fits binary64 (known.sx.result + known.bits.result)) in
+  let hr : HasValue r s (R * 2 ^ ey) (2 ^ 1074) =
+    subst (λ v. HasValue r s v (2 ^ 1074)) val (odd_sign 53 s Q K 1074) in
+  ap canonicalize (known.from_bits-2.ensures.value ∙ r-is) ∙ canon-odd s Q K
+    ∙ sym (fmod-fin bx by smx smy x y back-x back-y fx fy py r R ey vmod short ey-le fr hr)

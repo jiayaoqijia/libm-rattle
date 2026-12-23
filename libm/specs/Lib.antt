@@ -5,8 +5,16 @@
 
 from RattleGenerated.Prelude use Bool, cond, false, pos, ℕ, ◌||◌
 pub from RattleIeee.Float use Float, Format, binary32, binary64, fin, is_nan
-from RattleIeee.Arithmetic use sub
-from RattleIeee.Compare use le, lt
+from RattleIeee.Float use canonical_nan, down, inf, nan, up
+from RattleGenerated.Prelude use eqb, ℤ, ◌%◌, ◌*◌, ◌+ℤ◌, ◌-ℤ◌, ◌/◌, ◌-◌, ◌^◌
+from RattleIntegers.Integer use negsuc, neg_ℤ
+from RattleIeee.Round use minus, round, size
+from RattleIeee.Arithmetic use closest, sub, to_whole, toward_zero
+from native.Bool use ltb
+from std.Bool use not
+from RattleIeee.Compare use eq, le, lt
+from Rattle.core.specs.Numbers.F64.Methods use IsNextDown, IsNextUp
+from RattleGenerated.Prelude use true, ◌≡◌
 
 -- C's fmin: the lesser of two floats, or the one that isn't a NaN. Of two that are equal, such as -0 and 0, the second.
 abbrev pub lesser : Float → Float → Float
@@ -19,3 +27,72 @@ greater x y = cond (is_nan x) y (cond (is_nan y) x (cond (lt x y) y x))
 -- C's fdim: x - y, rounded once, if x is greater than y, and +0 if it isn't; a NaN if either is.
 abbrev pub difference : Format → Float → Float → Float
 difference f x y = cond (le x y) (fin false 0 (pos 0)) (sub f x y)
+
+-- C's modf: x minus its whole part toward zero, which is exact, with x's sign also when it is zero; zero for an
+-- infinity. A finite float fin s m e stands for m * up e / down e, so it is whole when down e divides m * up e.
+abbrev pub fraction : Format → Float → Float
+fraction f (nan _ _ _) = canonical_nan
+fraction f (inf s) = fin s 0 (pos 0)
+fraction f (fin s m e) =
+    cond (eqb (m * up e % down e) 0) (fin s 0 (pos 0)) (sub f (fin s m e) (to_whole toward_zero f (fin s m e)))
+
+-- C's frexp: a finite nonzero x is m * 2^e with |m| in [1/2, 1). In the model fin s m e is m * 2^e, and m has size m
+-- binary digits, so the fraction is fin s m (-size m) and the exponent e + size m. Zeros, infinities and NaNs are their
+-- own fraction, with the exponent 0.
+abbrev pub frexp_fraction : Float → Float
+frexp_fraction (nan s q p) = nan s q p
+frexp_fraction (inf s) = inf s
+frexp_fraction (fin s m e) = cond (eqb m 0) (fin s m e) (fin s m (minus 0 (size m)))
+
+abbrev pub frexp_exponent : Float → ℤ
+frexp_exponent (nan _ _ _) = pos 0
+frexp_exponent (inf _) = pos 0
+frexp_exponent (fin s m e) = cond (eqb m 0) (pos 0) (e +ℤ pos (size m))
+
+-- C's nextafter: a NaN if x or y is one; y if they are equal, so -0 for x = 0 and y = -0; else the next float after x
+-- toward y, which the standard library's next_up and next_down state by the floats' order.
+abbrev pub NextAfter : Format → Float → Float → Float → Type 0
+NextAfter f x y r =
+    cond (is_nan x || is_nan y) (is_nan r ≡ true) (cond (eq x y) (r ≡ y) (cond (lt x y) (IsNextUp f x r) (IsNextDown f x r)))
+
+-- C's ilogb: the exponent of x, as frexp's less one, so that |x| / 2 ^ e is in [1, 2); i32::MIN for 0 and a NaN, and
+-- i32::MAX for an infinity.
+abbrev pub ilogb : Float → ℤ
+ilogb (nan _ _ _) = negsuc 2147483647
+ilogb (inf _) = pos 2147483647
+ilogb (fin s m e) = cond (eqb m 0) (negsuc 2147483647) (frexp_exponent (fin s m e) -ℤ pos 1)
+
+-- C's scalbn and ldexp: x times 2 ^ n, rounded once to nearest, ties to even; an infinity if that is too large. 2 ^ n
+-- is up n / down n, as an exponent of a float is.
+abbrev pub scale : Format → Float → ℤ → Float
+scale f (nan _ _ _) n = canonical_nan
+scale f (inf s) n = inf s
+scale f (fin s m e) n = round f s (m * up e * up n) (down e * down n)
+
+-- C's remainder: x - n y for n the nearest whole number to x / y, ties to even, which is exact. With P / D and Q / D
+-- the sizes of x and y, n is the nearest whole number to P / Q; if that is above P / Q, the remainder is Q less P % Q,
+-- of the other sign than x; else it is P % Q, of x's sign. A NaN if x is a NaN or an infinity, or y a NaN or a zero; x
+-- if y is an infinity.
+abbrev pub remainder : Format → Float → Float → Float
+remainder f (nan _ _ _) y = canonical_nan
+remainder f (inf s) y = canonical_nan
+remainder f (fin s m e) (nan _ _ _) = canonical_nan
+remainder f (fin s m e) (inf t) = fin s m e
+remainder f (fin s m e) (fin t n d) =
+    cond (eqb n 0) canonical_nan
+      (cond (ltb (m * up e * down d / (n * up d * down e)) (closest (m * up e * down d) (n * up d * down e)))
+        (round f (not s) (n * up d * down e - m * up e * down d % (n * up d * down e)) (down e * down d))
+        (round f s (m * up e * down d % (n * up d * down e)) (down e * down d)))
+
+-- C's remquo: the low 31 bits of the nearest whole number to x / y, ties to even, as remainder takes it, negative when
+-- the signs of x and y differ; 0 where remainder gives a NaN or y is an infinity.
+abbrev pub signed : Bool → ℕ → ℤ
+signed b k = cond b (neg_ℤ (pos k)) (pos k)
+
+abbrev pub quotient : Float → Float → ℤ
+quotient (nan _ _ _) y = pos 0
+quotient (inf s) y = pos 0
+quotient (fin s m e) (nan _ _ _) = pos 0
+quotient (fin s m e) (inf t) = pos 0
+quotient (fin s m e) (fin t n d) =
+    cond (eqb n 0) (pos 0) (signed (cond s (not t) t) (closest (m * up e * down d) (n * up d * down e) % 2 ^ 31))

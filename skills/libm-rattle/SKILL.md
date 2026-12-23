@@ -1,6 +1,6 @@
 ---
 name: libm-rattle
-description: "Use libm-rattle, the math functions of the Rust crate `libm` for Rattle. Use when Rattle code (.rt files) needs exp, log, pow, sin, cos, tan, atan2, hypot, cbrt, fmod, round or another function of C's math.h on an f64 or f32, without std; when porting Rust code that uses the `libm` crate; or when a proof has to say which float fabs, copysign, sqrt, fmin, fmax, fdim, trunc, floor or ceil gives. Only those eighteen have contracts on their value."
+description: "Use libm-rattle, the math functions of the Rust crate `libm` for Rattle. Use when Rattle code (.rt files) needs exp, log, pow, sin, cos, tan, atan2, hypot, cbrt, fmod, round or another function of C's math.h on an f64 or f32, without std; when porting Rust code that uses the `libm` crate; or when a proof has to say which float fabs, copysign, sqrt, fmin, fmax, fdim, trunc, floor, ceil, rint, round, roundeven, modf, frexp, ilogb, scalbn, ldexp, fmod, remainder, remquo or nextafter gives. Only those forty-two (with the f32 forms) have contracts on their value."
 license: GPL-3.0-only
 ---
 
@@ -9,12 +9,13 @@ license: GPL-3.0-only
 84 functions of the Rust crate `libm`, each with the crate's name, and the `f32` forms ending in `f`.
 
 - **Proved**, with a contract on the value that your proofs can use: `fabs`, `copysign`, `sqrt`, `fmin`, `fmax`,
-  `fdim`, `trunc`, `floor` and `ceil`, and their `f32` forms.
-- **Only tested**, with no contract on the value: `exp`, `exp2`, `expm1`, `log`, `log2`, `log10`, `log1p`, `pow`,
-  `sin`, `cos`, `tan`, `sincos`, `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`, `tanh`, `hypot`, `cbrt`, `rint`,
-  `round`, `roundeven`, `fmod`, `remainder`, `remquo`, `scalbn`, `ldexp`, `frexp`, `modf`, `ilogb`, `nextafter`, and
-  their `f32` forms. They give the crate's bits in every test. Each is `#[total]`: it never panics and always ends, so
-  total code can call it.
+  `fdim`, `trunc`, `floor`, `ceil`, `rint`, `round`, `roundeven`, `modf`, `frexp`, `ilogb`, `scalbn`, `ldexp`, `fmod`,
+  `remainder`, `remquo` and `nextafter`, and their `f32` forms.
+- **Only tested**, with no contract on the value: `exp`, `exp2`, `expm1`, `log`, `log2`, `log10`, `log1p`, `pow`, `sin`,
+  `cos`, `tan`, `sincos`, `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`, `tanh`, `hypot`, `cbrt`, and their
+  `f32` forms. They give the crate's bits in every test.
+- Every function, proved or tested, is total (`#![total]` in `libm/src/lib.rt`): it never panics and always returns,
+  so total code can call it, and each `ensures` holds for every call.
 
 ## Set up
 
@@ -69,10 +70,20 @@ The contracts are in Rattle's model of IEEE 754 (`RattleIeee`), where an `f64` i
 | `fmin(x, y)`, `fmax(x, y)` | `canonicalize result ≡ canonicalize (lesser x y)`, `… (greater x y)`, from `Rattle.libm.specs` |
 | `fdim(x, y)` | `canonicalize result ≡ difference binary64 x y`: `+0` if `le x y`, else `sub binary64 x y` |
 | `trunc(x)`, `floor(x)`, `ceil(x)` | `canonicalize result ≡ to_whole r binary64 x`, with `r` = `toward_zero`, `toward_negative`, `toward_positive` |
+| `rint(x)`, `roundeven(x)`, `round(x)` | `canonicalize result ≡ to_whole ties_even binary64 x`, and `ties_away` for `round` |
+| `modf(x)` | `canonicalize result.0 ≡ fraction binary64 x`, `canonicalize result.1 ≡ to_whole toward_zero binary64 x` |
+| `frexp(x)` | `canonicalize result.0 ≡ canonicalize (frexp_fraction x)`, `result.1 ≡ frexp_exponent x` |
+| `ilogb(x)` | `result ≡ ilogb x`, an `ℤ`: `frexp_exponent x -ℤ pos 1`, `negsuc 2147483647` for 0 and NaN, `pos 2147483647` for an infinity |
+| `scalbn(x, n)`, `ldexp(x, n)` | `canonicalize result ≡ scale binary64 x n`: the model's `round` of x times 2^n |
+| `fmod(x, y)` | `canonicalize result ≡ rem binary64 x y` (`RattleIeee.Arithmetic.rem`) |
+| `remainder(x, y)` | `canonicalize result ≡ remainder binary64 x y`: x less the nearest whole multiple of y, ties to even |
+| `remquo(x, y)` | `canonicalize result.0 ≡ remainder binary64 x y`, `result.1 ≡ quotient x y`: the nearest whole quotient modulo 2^31, negative when the signs differ |
+| `nextafter(x, y)` | `NextAfter binary64 x y result`: `is_nan result ≡ true` if either is a NaN, `result ≡ y` if `eq x y`, else `IsNextUp` or `IsNextDown` of the standard library |
 
-The `f32` forms say the same with `binary32`. `lesser x y` is `y` if `x` is a NaN, `x` if `y` is, and else the one that
-`lt` says is less, with `y` when neither is; `greater` is the same with the greater one, and `x` when neither is. So
-`fmin(-0.0, 0.0)` is `0.0` and `fmax(-0.0, 0.0)` is `-0.0`, as in the crate.
+The definitions other than the model's are in `Rattle.libm.specs`. The `f32` forms say the same with `binary32`.
+`lesser x y` is `y` if `x` is a NaN, `x` if `y` is, and else the one that `lt` says is less, with `y` when neither is;
+`greater` is the same with the greater one, and `x` when neither is. So `fmin(-0.0, 0.0)` is `0.0` and
+`fmax(-0.0, 0.0)` is `-0.0`, as in the crate.
 
 ## Check your work
 

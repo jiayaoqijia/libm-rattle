@@ -1,0 +1,154 @@
+-- Copyright 2026 The libm-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The answers for ilogb: frexp's exponent less one, by the same reading of the bits.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Ilogb ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use log2, suc, zero
+from Rattle.libm.crate.needs use
+    parts-ilogb-overflow_sub-shift-goal, parts-ilogb-returns-goal, parts-ilogb-returns-then-field-eq0-goal,
+    parts-ilogb-returns-then-field-eq2047-goal, parts-ilogb-returns-then-t-eq0-goal, parts-ilogb-returns-then-t-ne0-goal
+from Rattle.libm.specs use frexp_exponent, ilogb
+from Rattle.libm.crate.proofs.Fields use hid-mod, low-mask
+from Rattle.libm.crate.proofs.Fmod use fin-odd, inf-of, nan-of, sig, sig-pos, zero-of
+from Rattle.libm.crate.proofs.Frexp use normal-frexp, odd-is, pos-of-mul, shift-sum, sub-frexp
+from Rattle.libm.crate.proofs.Whole64 use field-is
+from RattleGenerated.Prelude use Bool, cond, false, true, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≡◌, ◌≤◌
+from RattleIntegers.Integer use neg_ℤ, negative_part, negsuc, pos, positive_part, ℤ, ◌+ℤ◌, ◌-ℤ◌
+from RattleIntegers.Proofs.Integer use eq_of_parts, negative_part-add, negative_part-neg, positive_part-add, positive_part-neg
+from RattleIeee.Bits use of_bits
+from RattleIeee.Float use Float, binary64, fin
+from RattleIeee.Round use count_trailing_zeros, odd
+from RattleSep.Proofs.Ieee.Bits use of_bits-to_bits
+from RattleSep.Proofs.Ieee.Digits use zeros_divide
+from native.Bits use two-pow-pos
+from native.Bool use eqb, eqb-eq-false_iff, leb
+from native.Nat use div-add-mod, mod-lt
+from std.Path use ap, refl, sym, ◌∙◌
+
+-- A finite x that is not zero: ilogb is frexp's exponent less one.
+pub ilogb-odd : (s : Bool) (q k : ℕ) → 0 < q → ilogb (odd 53 s q k 1074) ≡ frexp_exponent (odd 53 s q k 1074) -ℤ pos 1
+ilogb-odd s q k p =
+    let c = count_trailing_zeros 53 q in
+    let m = q / 2 ^ c in
+    let e = RattleIeee.Round.minus (k + c) 1074 in
+    let is = odd-is s q k p in
+    let pm : 0 < m = pos-of-mul m (2 ^ c) q (zeros_divide 53 q) p in
+    let nz : eqb m 0 ≡ false = (eqb-eq-false_iff m 0).1 λ z. omega only (z, pm) in
+    let step : ilogb (fin s m e) ≡ cond (eqb m 0) (negsuc 2147483647) (frexp_exponent (fin s m e) -ℤ pos 1) = refl in
+    ap ilogb is ∙ step ∙ ap (λ b. cond b (negsuc 2147483647) (frexp_exponent (fin s m e) -ℤ pos 1)) nz
+      ∙ ap (λ z. frexp_exponent z -ℤ pos 1) (sym is)
+
+pub less-sub : (h : ℕ) → (neg_ℤ (pos 1021) -ℤ pos h) -ℤ pos 1 ≡ neg_ℤ (pos 1022) -ℤ pos h
+less-sub h =
+    let a = negsuc 1020 +ℤ neg_ℤ (pos h) in
+    eq_of_parts (a +ℤ negsuc 0) (negsuc 1021 +ℤ neg_ℤ (pos h))
+      (omega only (positive_part-add a (negsuc 0), negative_part-add a (negsuc 0),
+        positive_part-add (negsuc 1020) (neg_ℤ (pos h)), negative_part-add (negsuc 1020) (neg_ℤ (pos h)),
+        positive_part-add (negsuc 1021) (neg_ℤ (pos h)), negative_part-add (negsuc 1021) (neg_ℤ (pos h)),
+        positive_part-neg (pos h), negative_part-neg (pos h)))
+
+pub less-normal : (f : ℕ) → (pos f -ℤ pos 1022) -ℤ pos 1 ≡ pos f -ℤ pos 1023
+less-normal f =
+    let a = pos f +ℤ negsuc 1021 in
+    eq_of_parts (a +ℤ negsuc 0) (pos f +ℤ negsuc 1022)
+      (omega only (positive_part-add a (negsuc 0), negative_part-add a (negsuc 0),
+        positive_part-add (pos f) (negsuc 1021), negative_part-add (pos f) (negsuc 1021),
+        positive_part-add (pos f) (negsuc 1022), negative_part-add (pos f) (negsuc 1022)))
+
+pub parts-ilogb-returns-then-t-ne0 {𝓁} : parts-ilogb-returns-then-t-ne0-goal {𝓁}
+parts-ilogb-returns-then-t-ne0 known =
+  let b = known.to_bits-ix.result in
+  let x = known.args.x in
+  let back : of_bits binary64 b ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary64 x known.ranges.x.0) in
+  let field : known.field.result ≡ b % 2 ^ 63 / 2 ^ 52 = known.field.is ∙ field-is b in
+  let t : known.t.result ≡ b % 2 ^ 52 = known.t.is ∙ low-mask 52 b in
+  let split = div-add-mod (b % 2 ^ 63) (2 ^ 52) in
+  let big : 9218868437227405312 < b % 2 ^ 63 =
+    omega only (split, hid-mod binary64 b, field, t, known.if-field-eq2047.is, known.if-t-ne0.is) in
+  let (a, q, p, xn) = nan-of b known.to_bits-ix.range big in
+  ap ilogb (sym (sym back ∙ xn))
+
+pub parts-ilogb-returns-then-field-eq2047 {𝓁} : parts-ilogb-returns-then-field-eq2047-goal {𝓁}
+parts-ilogb-returns-then-field-eq2047 known =
+  let b = known.to_bits-ix.result in
+  let x = known.args.x in
+  let back : of_bits binary64 b ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary64 x known.ranges.x.0) in
+  let field : known.field.result ≡ b % 2 ^ 63 / 2 ^ 52 = known.field.is ∙ field-is b in
+  let t : known.t.result ≡ b % 2 ^ 52 = known.t.is ∙ low-mask 52 b in
+  let split = div-add-mod (b % 2 ^ 63) (2 ^ 52) in
+  let is : b % 2 ^ 63 ≡ 9218868437227405312 =
+    omega only (split, hid-mod binary64 b, field, t, known.if-field-eq2047.is, known.if-t-ne0.is) in
+  ap ilogb (sym (sym back ∙ inf-of b known.to_bits-ix.range is))
+
+pub parts-ilogb-returns-then-t-eq0 {𝓁} : parts-ilogb-returns-then-t-eq0-goal {𝓁}
+parts-ilogb-returns-then-t-eq0 known =
+  let b = known.to_bits-ix.result in
+  let x = known.args.x in
+  let back : of_bits binary64 b ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary64 x known.ranges.x.0) in
+  let field : known.field.result ≡ b % 2 ^ 63 / 2 ^ 52 = known.field.is ∙ field-is b in
+  let t : known.t.result ≡ b % 2 ^ 52 = known.t.is ∙ low-mask 52 b in
+  let split = div-add-mod (b % 2 ^ 63) (2 ^ 52) in
+  let z : b % 2 ^ 63 ≡ 0 = omega only (split, hid-mod binary64 b, field, t, known.if-field-eq0.is, known.if-t-eq0.is) in
+  ap ilogb (sym (sym back ∙ zero-of b known.to_bits-ix.range z))
+
+pub parts-ilogb-overflow_sub-shift {𝓁} : parts-ilogb-overflow_sub-shift-goal {𝓁}
+parts-ilogb-overflow_sub-shift known =
+  let b = known.to_bits-ix.result in
+  let t : known.t.result ≡ b % 2 ^ 52 = known.t.is ∙ low-mask 52 b in
+  let some : 0 < known.t.result = omega only (known.if-t-eq0.is) in
+  let width = known.leading_zeros.ensures.value.above_one some in
+  let below : known.t.result < 2 ^ 52 = omega only (t, mod-lt b (two-pow-pos 52)) in
+  let s = shift-sum known.t.result known.leading_zeros.result some below width in
+  omega only (width, s)
+
+-- Not zero: the significand of sig_exp is positive.
+mod _ (b : ℕ) (small : b < 2 ^ 64) (x : Float) (back : of_bits binary64 b ≡ x) where
+  pub ilogb-x : 0 < b % 2 ^ 63 → b % 2 ^ 63 < 9218868437227405312 → ilogb x ≡ frexp_exponent x -ℤ pos 1
+  ilogb-x some finite =
+      let xo = sym back ∙ fin-odd b small finite in
+      ap ilogb xo ∙ ilogb-odd _ _ _ (sig-pos (b % 2 ^ 63) some) ∙ ap (λ z. frexp_exponent z -ℤ pos 1) (sym xo)
+
+pub parts-ilogb-returns-then-field-eq0 {𝓁} : parts-ilogb-returns-then-field-eq0-goal {𝓁}
+parts-ilogb-returns-then-field-eq0 known =
+  let b = known.to_bits-ix.result in
+  let x = known.args.x in
+  let small = known.to_bits-ix.range in
+  let back : of_bits binary64 b ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary64 x known.ranges.x.0) in
+  let field : known.field.result ≡ b % 2 ^ 63 / 2 ^ 52 = known.field.is ∙ field-is b in
+  let t : known.t.result ≡ b % 2 ^ 52 = known.t.is ∙ low-mask 52 b in
+  let some : 0 < b % 2 ^ 52 = omega only (t, known.if-t-eq0.is) in
+  let width = known.leading_zeros.ensures.value.above_one (omega only (t, some)) in
+  let h = known.shift.result in
+  let below : known.t.result < 2 ^ 52 = omega only (t, mod-lt b (two-pow-pos 52)) in
+  let sum : log2 (b % 2 ^ 52) + h ≡ 52 =
+    ap (λ n. log2 n + h) (sym t) ∙ ap (λ n. log2 known.t.result + n) known.shift.is
+      ∙ shift-sum known.t.result known.leading_zeros.result (omega only (t, some)) below width in
+  let r = sub-frexp b small h (omega only (field, known.if-field-eq0.is)) some sum in
+  let split = div-add-mod (b % 2 ^ 63) (2 ^ 52) in
+  let low = hid-mod binary64 b in
+  let ux : 0 < b % 2 ^ 63 = omega only (split, low, some) in
+  let fin : b % 2 ^ 63 < 9218868437227405312 = omega only (split, low, field, known.if-field-eq0.is, t, below) in
+  sym (ilogb-x b small x back ux fin ∙ ap (λ z. frexp_exponent z -ℤ pos 1) (sym back) ∙ ap (λ z. z -ℤ pos 1) r.1 ∙ less-sub h)
+
+pub parts-ilogb-returns {𝓁} : parts-ilogb-returns-goal {𝓁}
+parts-ilogb-returns known =
+  let b = known.to_bits-ix.result in
+  let x = known.args.x in
+  let small = known.to_bits-ix.range in
+  let back : of_bits binary64 b ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary64 x known.ranges.x.0) in
+  let field : known.field.result ≡ b % 2 ^ 63 / 2 ^ 52 = known.field.is ∙ field-is b in
+  let k = b % 2 ^ 63 / 2 ^ 52 - 1 in
+  let field2 : b % 2 ^ 63 / 2 ^ 52 ≡ suc k = omega only (field, known.if-field-eq0.is) in
+  let top : b % 2 ^ 63 < 2 ^ 63 = mod-lt b (two-pow-pos 63) in
+  let below : b % 2 ^ 63 / 2 ^ 52 < 2048 = omega only (top) in
+  let finite : suc k < 2047 = omega only (field, field2, below, known.if-field-eq2047.is) in
+  let r = normal-frexp b small k field2 finite in
+  let split = div-add-mod (b % 2 ^ 63) (2 ^ 52) in
+  let ux : 0 < b % 2 ^ 63 = omega only (split, field2) in
+  let fin : b % 2 ^ 63 < 9218868437227405312 = omega only (split, field2, finite, mod-lt (b % 2 ^ 63) (two-pow-pos 52)) in
+  let fk : known.field.result ≡ suc k = field ∙ field2 in
+  sym (ilogb-x b small x back ux fin ∙ ap (λ z. frexp_exponent z -ℤ pos 1) (sym back) ∙ ap (λ z. z -ℤ pos 1) r.1
+    ∙ less-normal (suc k) ∙ ap (λ n. pos n -ℤ pos 1023) (sym fk))

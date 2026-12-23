@@ -104,6 +104,37 @@ pub fn all() {
     one32("expf", 9, &small32);
     one32("logf", 10, &positive32);
     one32("sinf", 11, &small32);
+    // The exact functions written anew on the bits, on the values from -1000 to 1000, and for scalbn with powers from
+    // -40 to 40.
+    let mut ns: Vec<i32> = Vec::new();
+    for _ in 0..COUNT {
+        ns.push(((next(&mut state) % 81) as i32) - 40);
+    }
+    one("rint", 17, &xs);
+    one("round", 18, &xs);
+    one("frexp", 19, &xs);
+    scaled("scalbn", &xs, &ns);
+    two("fmod", 20, &xs, &ys);
+    two("remainder", 21, &xs, &ys);
+    two("remquo", 22, &xs, &ys);
+}
+
+fn scaled(name: &str, xs: &Vec<f64>, ns: &Vec<i32>) {
+    let mut best = u64::MAX;
+    for _ in 0..RUNS {
+        let start = Instant::now();
+        for _ in 0..ROUNDS {
+            let mut sum: u64 = 0;
+            let mut i = 0;
+            while i < xs.len() {
+                sum = sum.wrapping_add(crate::scaled(black_box(xs[i]), black_box(ns[i])).to_bits());
+                i += 1;
+            }
+            black_box(sum);
+        }
+        best = best.min(start.elapsed().as_nanos() as u64);
+    }
+    report(name, best, ROUNDS, xs.len());
 }
 
 fn one32(name: &str, f: usize, zs: &Vec<f32>) {
