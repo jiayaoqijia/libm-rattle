@@ -224,8 +224,10 @@ flowchart LR
 | `fdim`, `fdimf` | `+0` if `x ≤ y`, else `x - y` rounded once; a NaN if either is one |
 | `trunc`, `truncf`, `floor`, `floorf`, `ceil`, `ceilf` | The whole part toward zero, minus infinity, or plus infinity, with the sign of the argument |
 
-For these and for all the others, nothing panics and every call ends: each function is `#[total]`, and every index,
-shift, cast and addition of integers in it is proved to stay in range.
+For these and for all the others, nothing panics and every call ends: the line `#![total]` in
+[`libm/src/lib.rt`](libm/src/lib.rt) makes every function of the library total, the public ones and the helpers, and
+every index, shift, cast and addition of integers in it is proved to stay in range. So each contract above holds for
+every call: a function that is not total may panic or never return, and its `ensures` would say nothing then.
 
 ### What is only tested
 
@@ -446,6 +448,20 @@ time, each broke that:
 
 Each was refused with a goal that stayed open: an index out of range, an overflow, or a cast that may not fit. The
 sources were put back after each.
+
+</details>
+
+<details>
+<summary><b>Three more planted bugs, for totality, and the build refused each of them</b></summary>
+
+These test that `#![total]` covers every function, the proved ones too:
+
+- `floor`, in `exact.rt`, starts with `if x == 1.5 { panic!() }`
+- `rint`, in `rounding.rt`, starts with the same line
+- `reduce`, the loop of `fmod`, starts with `while y > 0 { x = x | 0; }`, which never ends
+
+The two panics were refused with the goal `panic!abort-allowed` open, and the endless loop with `loop-y-smaller` open:
+no measure can go down in a loop that changes nothing it tests. The sources were put back after each.
 
 </details>
 

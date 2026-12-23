@@ -29,8 +29,10 @@ whole part, and that adding the mask first moves it one unit away from zero, als
 the exponent. Then the model's rounding of that whole number is shown to give the same float.
 
 **Nothing panics, and every call ends**, in all 84 functions. No shift goes past the width, no addition overflows, no
-index leaves its array, and no cast loses a value. Each function is `#[total]`, so Rattle proves that each of its loops
-ends.
+index leaves its array, and no cast loses a value. The line `#![total]` in `libm/src/lib.rt` makes every function of
+the library total, the helpers too, so Rattle proves that each loop ends and that no `panic!` is reached. So the
+contracts above hold for every call: a function that is not total may panic or never return, and its `ensures` would
+say nothing then.
 
 **For the other 66 functions, nothing more is proved.** `exp`, `exp2`, `expm1`, `log`, `log2`, `log10`, `log1p`,
 `pow`, `sin`, `cos`, `tan`, `sincos`, `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`, `tanh`, `hypot` and `cbrt`
