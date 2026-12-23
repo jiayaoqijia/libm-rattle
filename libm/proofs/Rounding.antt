@@ -1,0 +1,171 @@
+-- Copyright 2026 The libm-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The answers for rint and round, by the bits of the float.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Rounding ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, bit_or, suc, zero
+from Rattle.libm.crate.needs use
+    rounding-rint-returns-goal, rounding-rint-returns-then-field-ge1023-goal,
+    rounding-rint-returns-then-field-ge1075-goal, rounding-rint-returns-then-ix-ne0-goal, rounding-round-returns-goal,
+    rounding-round-returns-then-field-eq1022-goal, rounding-round-returns-then-field-ge1023-goal,
+    rounding-round-returns-then-field-ge1075-goal
+from Rattle.libm.crate.proofs.Fields use low-mask, sign-or, top-bit
+from Rattle.libm.crate.proofs.Whole64 use field-is, mask-is, mask-pow
+from Rattle.libm.crate.proofs.Ties64 use
+    away-half, away-mid, away-tiny, even-half-one, even-half-zero, even-mid, even-tiny, finish-t, half-mask, tie-big,
+    tie-special
+from RattleGenerated.Prelude use Bool, cond, false, true, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≡◌, ◌≤◌
+from RattleGenerated.Prelude use inl, inr, ◌⊎◌
+from RattleIeee.Arithmetic use Rounding, ties_away, ties_even, to_whole
+from RattleIeee.Bits use of_bits
+from RattleIeee.Float use Float, binary64, canonicalize
+from RattleSep.Proofs.Ieee.Bits use of_bits-to_bits
+from native.Bits use bit_and-bit_not-two-pow-sub-one, bit_and-two-pow, bit_and-two-pow-sub-one, test_bit, two-pow-pos
+from native.Bool use leb
+from native.Nat use mod-lt
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+mod _ (r : Rounding) (b : ℕ) (small : b < 2 ^ 64) (x : Float) (back : of_bits binary64 b ≡ x) where
+  -- From 2 ^ 52 on, and for the infinities and NaNs, x is its own whole part.
+  pub tie-x-whole : 1075 ≤ b % 2 ^ 63 / 2 ^ 52 → canonicalize x ≡ to_whole r binary64 x
+  tie-x-whole big =
+      let below : b % 2 ^ 63 / 2 ^ 52 < 2048 = omega only (mod-lt b (two-pow-pos 63)) in
+      let cases : (b % 2 ^ 63 / 2 ^ 52 ≡ 2047) ⊎ (b % 2 ^ 63 / 2 ^ 52 < 2047) = omega only (below) in
+      elim cases [
+        | inl ones ↦ subst (λ y. canonicalize y ≡ to_whole r binary64 y) back (tie-special b small r ones)
+        | inr finite ↦
+            let k = b % 2 ^ 63 / 2 ^ 52 - 1 in
+            let field : b % 2 ^ 63 / 2 ^ 52 ≡ suc k = omega only (big) in
+            finish-t r x x b back (sym back ∙ tie-big b small r k field (omega only (finite)) (omega only (big)))
+      ]
+
+  -- The sign bit, alone or on 1.0.
+  pub sign-alone : bit_and b 9223372036854775808 ≡ cond (leb (2 ^ 63) b) (2 ^ 63) 0
+  sign-alone = bit_and-two-pow 63 b ∙ ap (λ c. cond c (2 ^ 63) 0) (top-bit 63 b small)
+
+  pub sign-one : bit_or 4607182418800017408 (bit_and b 9223372036854775808)
+      ≡ 4607182418800017408 + cond (leb (2 ^ 63) b) (2 ^ 63) 0
+  sign-one = sign-or 63 4607182418800017408 b (omega only) ∙ ap (λ c. 4607182418800017408 + cond c (2 ^ 63) 0) (top-bit 63 b small)
+
+pub rounding-rint-returns-then-field-ge1075 {𝓁} : rounding-rint-returns-then-field-ge1075-goal {𝓁}
+rounding-rint-returns-then-field-ge1075 known =
+  let b = known.to_bits-ix.result in
+  let x = known.args.x in
+  let back : of_bits binary64 b ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary64 x known.ranges.x.0) in
+  let field : known.field.result ≡ b % 2 ^ 63 / 2 ^ 52 = known.field.is ∙ field-is b in
+  tie-x-whole ties_even b known.to_bits-ix.range x back (omega only (field, known.if-field-ge1075.is))
+
+pub rounding-round-returns-then-field-ge1075 {𝓁} : rounding-round-returns-then-field-ge1075-goal {𝓁}
+rounding-round-returns-then-field-ge1075 known =
+  let b = known.to_bits-ix.result in
+  let x = known.args.x in
+  let back : of_bits binary64 b ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary64 x known.ranges.x.0) in
+  let field : known.field.result ≡ b % 2 ^ 63 / 2 ^ 52 = known.field.is ∙ field-is b in
+  tie-x-whole ties_away b known.to_bits-ix.range x back (omega only (field, known.if-field-ge1075.is))
+
+pub rounding-rint-returns-then-field-ge1023 {𝓁} : rounding-rint-returns-then-field-ge1023-goal {𝓁}
+rounding-rint-returns-then-field-ge1023 known =
+  let b = known.to_bits-ix.result in
+  let x = known.args.x in
+  let back : of_bits binary64 b ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary64 x known.ranges.x.0) in
+  let field : known.field.result ≡ b % 2 ^ 63 / 2 ^ 52 = known.field.is ∙ field-is b in
+  let i = known.field.result - 1023 in
+  let j = 52 - i in
+  let high : known.field.result < 1075 = known.if-field-ge1075.is in
+  let low : 1023 ≤ known.field.result = known.if-field-ge1023.is in
+  let k = b % 2 ^ 63 / 2 ^ 52 - 1 in
+  let field2 : b % 2 ^ 63 / 2 ^ 52 ≡ suc k = omega only (field, low) in
+  let mask : known.m.result ≡ 2 ^ j - 1 = known.m.is ∙ mask-is i (omega only (high)) in
+  let jeq : 1075 - known.field.result ≡ j = omega only (high, low) in
+  let bit : bit_and (b / 2 ^ (1075 - known.field.result)) 1 ≡ b / 2 ^ j % 2 =
+    ap (λ n. bit_and (b / 2 ^ n) 1) jeq ∙ low-mask 1 (b / 2 ^ j) in
+  let half : known.m.result / 2 ^ 1 ≡ 2 ^ (j - 1) - 1 =
+    ap (λ n. n / 2) mask ∙ half-mask j (omega only (high, low)) in
+  let iy-is : known.iy.result ≡ b + (2 ^ (j - 1) - 1 + b / 2 ^ j % 2) = known.iy.is ∙ omega only (half, bit) in
+  let cut : bit_and known.iy.result (2 ^ 64 - 1 - known.m.result) ≡ known.iy.result / 2 ^ j * 2 ^ j =
+    ap (λ n. bit_and known.iy.result (2 ^ 64 - 1 - n)) known.m.is ∙ ap (bit_and known.iy.result) (mask-pow i (omega only (high)))
+      ∙ bit_and-bit_not-two-pow-sub-one 64 j known.iy.result known.iy.range in
+  finish-t ties_even x known.from_bits.result b back
+    (known.from_bits.ensures.value ∙ ap (of_bits binary64) cut
+      ∙ ap (λ n. of_bits binary64 (n / 2 ^ j * 2 ^ j)) iy-is
+      ∙ even-mid b known.to_bits-ix.range k j field2 (omega only (field, low, high)) (omega only) (omega only (high, low)))
+
+pub rounding-round-returns-then-field-ge1023 {𝓁} : rounding-round-returns-then-field-ge1023-goal {𝓁}
+rounding-round-returns-then-field-ge1023 known =
+  let b = known.to_bits-ix.result in
+  let x = known.args.x in
+  let back : of_bits binary64 b ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary64 x known.ranges.x.0) in
+  let field : known.field.result ≡ b % 2 ^ 63 / 2 ^ 52 = known.field.is ∙ field-is b in
+  let i = known.field.result - 1023 in
+  let j = 52 - i in
+  let high : known.field.result < 1075 = known.if-field-ge1075.is in
+  let low : 1023 ≤ known.field.result = known.if-field-ge1023.is in
+  let k = b % 2 ^ 63 / 2 ^ 52 - 1 in
+  let field2 : b % 2 ^ 63 / 2 ^ 52 ≡ suc k = omega only (field, low) in
+  let mask : known.m.result ≡ 2 ^ j - 1 = known.m.is ∙ mask-is i (omega only (high)) in
+  let half : known.m.result / 2 ^ 1 ≡ 2 ^ (j - 1) - 1 =
+    ap (λ n. n / 2) mask ∙ half-mask j (omega only (high, low)) in
+  let hp : 0 < 2 ^ (j - 1) = two-pow-pos (j - 1) in
+  let iy-is : known.iy.result ≡ b + 2 ^ (j - 1) = known.iy.is ∙ omega only (half, hp) in
+  let cut : bit_and known.iy.result (2 ^ 64 - 1 - known.m.result) ≡ known.iy.result / 2 ^ j * 2 ^ j =
+    ap (λ n. bit_and known.iy.result (2 ^ 64 - 1 - n)) known.m.is ∙ ap (bit_and known.iy.result) (mask-pow i (omega only (high)))
+      ∙ bit_and-bit_not-two-pow-sub-one 64 j known.iy.result known.iy.range in
+  finish-t ties_away x known.from_bits.result b back
+    (known.from_bits.ensures.value ∙ ap (of_bits binary64) cut
+      ∙ ap (λ n. of_bits binary64 (n / 2 ^ j * 2 ^ j)) iy-is
+      ∙ away-mid b known.to_bits-ix.range k j field2 (omega only (field, low, high)) (omega only) (omega only (high, low)))
+
+pub rounding-rint-returns-then-ix-ne0 {𝓁} : rounding-rint-returns-then-ix-ne0-goal {𝓁}
+rounding-rint-returns-then-ix-ne0 known =
+  let b = known.to_bits-ix.result in
+  let x = known.args.x in
+  let small = known.to_bits-ix.range in
+  let back : of_bits binary64 b ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary64 x known.ranges.x.0) in
+  let field : known.field.result ≡ b % 2 ^ 63 / 2 ^ 52 = known.field.is ∙ field-is b in
+  let low : bit_and b 4503599627370495 ≡ b % 2 ^ 52 = low-mask 52 b in
+  let some : 0 < b % 2 ^ 52 = omega only (low, known.if-ix-ne0.is) in
+  finish-t ties_even x known.from_bits-then-ix-ne0.result b back
+    (known.from_bits-then-ix-ne0.ensures.value ∙ ap (of_bits binary64) (sign-one ties_even b small x back)
+      ∙ even-half-one b small (omega only (field, known.if-field-eq1022.is)) some)
+
+pub rounding-round-returns-then-field-eq1022 {𝓁} : rounding-round-returns-then-field-eq1022-goal {𝓁}
+rounding-round-returns-then-field-eq1022 known =
+  let b = known.to_bits-ix.result in
+  let x = known.args.x in
+  let small = known.to_bits-ix.range in
+  let back : of_bits binary64 b ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary64 x known.ranges.x.0) in
+  let field : known.field.result ≡ b % 2 ^ 63 / 2 ^ 52 = known.field.is ∙ field-is b in
+  finish-t ties_away x known.from_bits-then-field-eq1022.result b back
+    (known.from_bits-then-field-eq1022.ensures.value ∙ ap (of_bits binary64) (sign-one ties_away b small x back)
+      ∙ away-half b small (omega only (field, known.if-field-eq1022.is)))
+
+pub rounding-rint-returns {𝓁} : rounding-rint-returns-goal {𝓁}
+rounding-rint-returns known =
+  let b = known.to_bits-ix.result in
+  let x = known.args.x in
+  let small = known.to_bits-ix.range in
+  let back : of_bits binary64 b ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary64 x known.ranges.x.0) in
+  let field : known.field.result ≡ b % 2 ^ 63 / 2 ^ 52 = known.field.is ∙ field-is b in
+  let zero : of_bits binary64 (bit_and b 9223372036854775808) ≡ of_bits binary64 (cond (leb (2 ^ 63) b) (2 ^ 63) 0) =
+    ap (of_bits binary64) (sign-alone ties_even b small x back) in
+  finish-t ties_even x known.from_bits-2.result b back (known.from_bits-2.ensures.value ∙ zero ∙
+    elim known.if-field-eq1022.branch [
+      | inl way ↦
+          let low : bit_and b 4503599627370495 ≡ b % 2 ^ 52 = low-mask 52 b in
+          even-half-zero b small (omega only (field, way.if-field-eq1022.is)) (omega only (low, way.if-ix-ne0.is))
+      | inr way ↦ even-tiny b small (omega only (field, way.if-field-eq1022.is, known.if-field-ge1023.is))
+    ])
+
+pub rounding-round-returns {𝓁} : rounding-round-returns-goal {𝓁}
+rounding-round-returns known =
+  let b = known.to_bits-ix.result in
+  let x = known.args.x in
+  let small = known.to_bits-ix.range in
+  let back : of_bits binary64 b ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary64 x known.ranges.x.0) in
+  let field : known.field.result ≡ b % 2 ^ 63 / 2 ^ 52 = known.field.is ∙ field-is b in
+  finish-t ties_away x known.from_bits-2.result b back (known.from_bits-2.ensures.value
+    ∙ ap (of_bits binary64) (sign-alone ties_away b small x back)
+    ∙ away-tiny b small (omega only (field, known.if-field-eq1022.is, known.if-field-ge1023.is)))

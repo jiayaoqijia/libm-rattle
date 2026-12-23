@@ -11,6 +11,26 @@ pub mod Whole64
 pub mod Whole32
 pub mod Exact
 pub mod Exact32
+pub mod Ties
+pub mod Ties64
+pub mod Rounding
+pub mod Ties32
+pub mod Rounding32
+pub mod Fraction
+pub mod Modf
+pub mod Modf32
+pub mod Frexp
+pub mod Frexp32
+pub mod Fmod
+pub mod Fmod32
+pub mod Ilogb
+pub mod Ilogb32
+pub mod Scale
+pub mod Scale32
+pub mod Remainder
+pub mod Remainder32
+pub mod Remquo
+pub mod Remquo32
 
 from Rattle.core.specs.Lemmas.Auto use auto
 

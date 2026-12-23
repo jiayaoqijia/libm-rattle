@@ -1,0 +1,107 @@
+-- Copyright 2026 The libm-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The part of a float below the point, by its value.
+
+from RattleGenerated.Prelude use Bool, cond, false, pos, true, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≡◌, ◌≤◌, ◌&&◌
+from RattleGenerated.Prelude use inl, inr, ℤ, ◌⊎◌
+from Prim.Native.Nat use suc, zero
+from Rattle.libm.specs use fraction
+from RattleIeee.Arithmetic use sub, to_whole, toward_zero
+from RattleIeee.Float use Float, Format, down, fin, inf, nan, up
+from RattleIeee.Round use round
+from RattleSep.Proofs.Floats use rounded_same, same_quotient
+from RattleSep.Proofs.Ieee.Class use fits
+from RattleSep.Proofs.Ieee.Exact use HasValue
+from RattleSep.Proofs.Ieee.Fits use down_pos, up_pos
+from RattleTriples.Tests use T
+from native.Bool use eqb, eqb-eq-false_iff, ltb
+from native.Nat use div-add-mod, eq_of_mul-eq-mul_right, mul-lt-mul_of_pos_right, mul-mod_left, mul-one, mul_right_comm
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+-- A whole value has no part below the point.
+pub fraction-whole : (f : Format) (x : Float) (s : Bool) (w c : ℕ) → 0 < c → HasValue x s (w * c) c
+    → fraction f x ≡ fin s 0 (pos 0)
+fraction-whole f (nan _ _ _) s w c p h = absurd h
+fraction-whole f (inf _) s w c p h = absurd h
+fraction-whole f (fin r m e) s w c p h =
+    let e1 : m * up e ≡ w * down e =
+      eq_of_mul-eq-mul_right c p (m * up e) (w * down e) (h.1 ∙ mul_right_comm w c (down e)) in
+    let z : m * up e % down e ≡ 0 = ap (λ n. n % down e) e1 ∙ mul-mod_left w (down e) in
+    let step : fraction f (fin r m e)
+        ≡ cond (eqb (m * up e % down e) 0) (fin r 0 (pos 0)) (sub f (fin r m e) (to_whole toward_zero f (fin r m e))) = refl in
+    step ∙ ap (λ n. cond (eqb n 0) (fin r 0 (pos 0)) (sub f (fin r m e) (to_whole toward_zero f (fin r m e)))) z
+      ∙ ap (λ t. fin t 0 (pos 0)) h.0
+
+-- Equal fractions a / d and v / c have remainders in the same ratio.
+pub rem-scale : (a d v c : ℕ) → 0 < d → 0 < c → a * c ≡ v * d → a % d * c ≡ v % c * d
+rem-scale a d v c pd pc same =
+    let q : a / d ≡ v / c =
+      ap (λ n. n / d) (sym (mul-one a)) ∙ same_quotient a v 1 d c pd pc same ∙ ap (λ n. n / c) (mul-one v) in
+    let r = a % d in
+    let r2 = v % c in
+    let ad : d * (a / d) + r ≡ a = div-add-mod a d in
+    let vc : c * (v / c) + r2 ≡ v = div-add-mod v c in
+    grind only (same, ad, vc, q)
+
+-- A value with a remainder: x minus its whole part.
+pub fraction-cut : (f : Format) (x : Float) (s : Bool) (v c : ℕ) → 0 < c → HasValue x s v c → 0 < v % c
+    → fraction f x ≡ sub f x (to_whole toward_zero f x)
+fraction-cut f (nan _ _ _) s v c p h some = absurd h
+fraction-cut f (inf _) s v c p h some = absurd h
+fraction-cut f (fin r m e) s v c p h some =
+    let a = m * up e in
+    let d = down e in
+    let pd : 0 < d = down_pos e in
+    let r1 = a % d in
+    let r2 = v % c in
+    let rc : r1 * c ≡ r2 * d = rem-scale a d v c pd p h.1 in
+    let big : 0 * d < r2 * d = mul-lt-mul_of_pos_right some pd in
+    let not_zero : eqb r1 0 ≡ false = (eqb-eq-false_iff r1 0).1 λ same.
+      let z : r1 * c ≡ 0 = ap (λ n. n * c) same ∙ omega only in
+      omega only (z, rc, big) in
+    let step : fraction f (fin r m e)
+        ≡ cond (eqb r1 0) (fin r 0 (pos 0)) (sub f (fin r m e) (to_whole toward_zero f (fin r m e))) = refl in
+    step ∙ ap (λ t. cond t (fin r 0 (pos 0)) (sub f (fin r m e) (to_whole toward_zero f (fin r m e)))) not_zero
+
+-- Taking away a zero of the same sign leaves a nonzero float as it is.
+pub sub-zero-fin : (f : Format) (s : Bool) (m : ℕ) (e : ℤ) → 0 < m → T (fits f (fin s m e))
+    → sub f (fin s m e) (fin s 0 (pos 0)) ≡ fin s m e
+sub-zero-fin f true m e pm it =
+    let a = m * up e * 1 in
+    let b = 0 * 1 * down e in
+    let pa : 0 * up e < m * up e = mul-lt-mul_of_pos_right pm (up_pos e) in
+    let f1 : ltb a b ≡ false = grind (pa) in
+    let f2 : ltb b a ≡ true = grind (pa) in
+    let n1 : a - b ≡ m * up e = omega only in
+    let n2 : down e * 1 ≡ down e = omega only in
+    let step : sub f (fin true m e) (fin true 0 (pos 0))
+        ≡ cond (ltb a b) (round f false (b - a) (down e * 1)) (round f (true && ltb b a) (a - b) (down e * 1)) = refl in
+    step ∙ ap (λ t. cond t (round f false (b - a) (down e * 1)) (round f (true && ltb b a) (a - b) (down e * 1))) f1
+      ∙ ap (λ t. round f (true && t) (a - b) (down e * 1)) f2
+      ∙ ap (λ n. round f true n (down e * 1)) n1 ∙ ap (λ n. round f true (m * up e) n) n2
+      ∙ rounded_same f (fin true m e) it
+sub-zero-fin f false m e pm it =
+    let a = m * up e * 1 in
+    let b = 0 * 1 * down e in
+    let pa : 0 * up e < m * up e = mul-lt-mul_of_pos_right pm (up_pos e) in
+    let f1 : ltb a b ≡ false = grind (pa) in
+    let n1 : a - b ≡ m * up e = omega only in
+    let n2 : down e * 1 ≡ down e = omega only in
+    let step : sub f (fin false m e) (fin false 0 (pos 0))
+        ≡ cond (ltb a b) (round f true (b - a) (down e * 1)) (round f false (a - b) (down e * 1)) = refl in
+    step ∙ ap (λ t. cond t (round f true (b - a) (down e * 1)) (round f false (a - b) (down e * 1))) f1
+      ∙ ap (λ n. round f false n (down e * 1)) n1 ∙ ap (λ n. round f false (m * up e) n) n2
+      ∙ rounded_same f (fin false m e) it
+
+pub sub-zero : (f : Format) (x : Float) (s : Bool) (v c : ℕ) → 0 < v → HasValue x s v c → T (fits f x)
+    → sub f x (fin s 0 (pos 0)) ≡ x
+sub-zero f (nan _ _ _) s v c pv h it = absurd h
+sub-zero f (inf _) s v c pv h it = absurd h
+sub-zero f (fin r zero e) s v c pv h it =
+    let z : 0 ≡ v * down e = omega only (h.1) in
+    let big : 0 * down e < v * down e = mul-lt-mul_of_pos_right pv (down_pos e) in
+    let no : ⊥ = omega only (z, big) in absurd no
+sub-zero f (fin r (suc m) e) s v c pv h it =
+    subst (λ t. sub f (fin r (suc m) e) (fin t 0 (pos 0)) ≡ fin r (suc m) e) h.0
+      (sub-zero-fin f r (suc m) e (omega only) it)

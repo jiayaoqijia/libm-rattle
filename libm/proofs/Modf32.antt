@@ -1,0 +1,305 @@
+-- Copyright 2026 The libm-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The answers for modff: the whole part is trunc's, and the fraction is x minus it.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Modf32 ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, suc, zero
+from Rattle.libm.crate.needs use
+    parts-modff-returns-goal, parts-modff-returns-clause-unnamed-2-goal, parts-modff-returns-then-field-ge150-goal,
+    parts-modff-returns-then-field-ge150-clause-unnamed-2-goal, parts-modff-returns-then-field-lt127-goal,
+    parts-modff-returns-then-field-lt127-clause-unnamed-2-goal, parts-modff-returns-then-ix-eq0-goal,
+    parts-modff-returns-then-ix-eq0-clause-unnamed-2-goal, parts-modff-returns-then-ix-ne0-goal,
+    parts-modff-returns-then-ix-ne0-clause-unnamed-2-goal
+from Rattle.libm.specs use fraction
+from Rattle.libm.crate.proofs.Exact32 use trunc-cut, trunc-whole, trunc-zero
+from Rattle.libm.crate.proofs.Fields use hid-mod, low-mask, of_bits-fields, top-bit
+from Rattle.libm.crate.proofs.Fraction use fraction-cut, fraction-whole, sub-zero
+from Rattle.libm.crate.proofs.Value use canon-fin
+from Rattle.libm.crate.proofs.Whole32 use
+    canon-normal, field-is, mask-is, mask-pow, mod-pow-mod, normal-parts, small-value, split-sum, trunc-mid, trunc-small,
+    value-at
+from Rattle.libm.crate.proofs.Ties32 use mid-value
+from RattleGenerated.Prelude use Bool, cond, false, true, pos, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≡◌, ◌≤◌
+from RattleGenerated.Prelude use inl, inr, ◌⊎◌
+from RattleIeee.Arithmetic use sub, to_whole, toward_zero
+from RattleIeee.Bits use of_bits, of_fields, quiet
+from RattleIeee.Float use Float, binary32, canonicalize, fin, inf, nan
+from RattleSep.Proofs.Ieee.Bits use of_bits-fits, of_bits-to_bits
+from RattleSep.Proofs.Ieee.Exact use HasValue
+from native.Bits use bit_and-bit_not-two-pow-sub-one, bit_and-two-pow, bit_and-two-pow-sub-one, two-pow-pos
+from native.Bool use eqb, eqb-eq-false_iff, leb
+from native.Nat use
+    add-mul-mod_self_left, div-add-mod, mod-eq_of_lt, mod-lt, mul_assoc, mul_comm, pow-add
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+-- A zero with a sign.
+pub zero-fin : (s : Bool) → of_bits binary32 (cond s (2 ^ 31) 0) ≡ fin s 0 (pos 0)
+zero-fin true = refl
+zero-fin false = refl
+
+mod _ (b : ℕ) (small : b < 2 ^ 32) where
+  pub sign-zero : of_bits binary32 (bit_and b 2147483648) ≡ fin (leb (2 ^ 31) b) 0 (pos 0)
+  sign-zero =
+      ap (of_bits binary32) (bit_and-two-pow 31 b ∙ ap (λ c. cond c (2 ^ 31) 0) (top-bit 31 b small))
+        ∙ zero-fin (leb (2 ^ 31) b)
+
+  -- The field of all ones: a NaN or an infinity.
+  pub ones-is : b % 2 ^ 31 / 2 ^ 23 ≡ 255
+      → of_bits binary32 b
+        ≡ cond (eqb (b % 2 ^ 23) 0) (inf (leb (2 ^ 31) b))
+            (nan (leb (2 ^ 31) b) (leb (quiet binary32) (b % 2 ^ 23)) (b % 2 ^ 23 % quiet binary32))
+  ones-is field = of_bits-fields binary32 b ∙ ap (λ n. of_fields binary32 (leb (2 ^ 31) b) n (b % 2 ^ 23)) field
+
+  -- From 2 ^ 23 on, a finite float is whole.
+  pub big-value : (k : ℕ) → b % 2 ^ 31 / 2 ^ 23 ≡ suc k → suc k < 255 → 149 ≤ k
+      → HasValue (of_bits binary32 b) (leb (2 ^ 31) b) ((2 ^ 23 + b % 2 ^ 23) * 2 ^ (k - 149) * 2 ^ 149) (2 ^ 149)
+  big-value k field finite big =
+      let s = leb (2 ^ 31) b in
+      let v = 2 ^ 23 + b % 2 ^ 23 in
+      let back : k ≡ k - 149 + 149 = omega only (big) in
+      let split : 2 ^ k ≡ 2 ^ (k - 149) * 2 ^ 149 = ap (λ n. 2 ^ n) back ∙ pow-add 2 (k - 149) 149 in
+      let same : v * 2 ^ k ≡ v * 2 ^ (k - 149) * 2 ^ 149 =
+        ap (λ n. v * n) split ∙ sym (mul_assoc v (2 ^ (k - 149)) (2 ^ 149)) in
+      let at : HasValue (of_bits binary32 b) s (v * 2 ^ k) (2 ^ 149) =
+        subst (λ y. HasValue y s (v * 2 ^ k) (2 ^ 149)) (sym (ap (of_bits binary32) (normal-parts b small k field)))
+          (value-at s k (b % 2 ^ 23) (mod-lt b (two-pow-pos 23)) finite) in
+      subst (λ n. HasValue (of_bits binary32 b) s n (2 ^ 149)) same at
+
+  -- Between 1 and 2 ^ 23, in units of 2 ^ -j: the significand, whose remainder by 2 ^ j is the pattern's last j bits.
+  pub mid-rem : (j : ℕ) → j ≤ 23 → (2 ^ 23 + b % 2 ^ 23) % 2 ^ j ≡ b % 2 ^ j
+  mid-rem j le =
+      let t = b % 2 ^ 23 in
+      let u = t / 2 ^ j in
+      let v = t % 2 ^ j in
+      let s23 : 23 - j + j ≡ 23 = omega only (le) in
+      let e23 : 2 ^ (23 - j) * 2 ^ j ≡ 2 ^ 23 = sym (pow-add 2 (23 - j) j) ∙ ap (λ n. 2 ^ n) s23 in
+      let num : 2 ^ 23 + t ≡ v + 2 ^ j * (2 ^ (23 - j) + u) = split-sum (2 ^ (23 - j)) (2 ^ j) u v _ _ e23 (div-add-mod t (2 ^ j)) in
+      ap (λ n. n % 2 ^ j) num ∙ add-mul-mod_self_left v (2 ^ j) (2 ^ (23 - j) + u)
+        ∙ mod-eq_of_lt (mod-lt t (two-pow-pos j)) ∙ mod-pow-mod b j 23 le
+
+  pub mid-whole : (k j : ℕ) → b % 2 ^ 31 / 2 ^ 23 ≡ suc k → k + j ≡ 149 → j ≤ 23 → b % 2 ^ j ≡ 0
+      → fraction binary32 (of_bits binary32 b) ≡ fin (leb (2 ^ 31) b) 0 (pos 0)
+  mid-whole k j field sum le none =
+      let n = 2 ^ 23 + b % 2 ^ 23 in
+      let value = mid-value b small k j field (omega only (sum)) sum in
+      let pj = two-pow-pos j in
+      let r0 : n % 2 ^ j ≡ 0 = mid-rem j le ∙ none in
+      let whole : n ≡ n / 2 ^ j * 2 ^ j = omega only (div-add-mod n (2 ^ j), r0, mul_comm (2 ^ j) (n / 2 ^ j)) in
+      fraction-whole binary32 (of_bits binary32 b) (leb (2 ^ 31) b) (n / 2 ^ j) (2 ^ j) pj
+        (subst (λ m. HasValue (of_bits binary32 b) (leb (2 ^ 31) b) m (2 ^ j)) whole value)
+
+  pub mid-cut : (k j : ℕ) → b % 2 ^ 31 / 2 ^ 23 ≡ suc k → k + j ≡ 149 → j ≤ 23 → 0 < b % 2 ^ j
+      → fraction binary32 (of_bits binary32 b)
+        ≡ sub binary32 (of_bits binary32 b) (to_whole toward_zero binary32 (of_bits binary32 b))
+  mid-cut k j field sum le some =
+      let value = mid-value b small k j field (omega only (sum)) sum in
+      fraction-cut binary32 (of_bits binary32 b) (leb (2 ^ 31) b) _ (2 ^ j) (two-pow-pos j) value
+        (omega only (mid-rem j le, some))
+
+  -- Below 1: the float is its own fraction.
+  pub small-fraction : b % 2 ^ 31 / 2 ^ 23 < 127
+      → canonicalize (of_bits binary32 b) ≡ fraction binary32 (of_bits binary32 b)
+  small-fraction below =
+      let s = leb (2 ^ 31) b in
+      let (v, at, lt, positive, none) = small-value toward_zero tt b small below in
+      let cases : (b % 2 ^ 31 ≡ 0) ⊎ (0 < b % 2 ^ 31) = omega only in
+      elim cases [
+        | inl z ↦
+            let pieces : b ≡ cond s (2 ^ 31) 0 = by-zero z in
+            let xis : fin s 0 (pos 0) ≡ of_bits binary32 b = sym (zero-fin s) ∙ ap (of_bits binary32) (sym pieces) in
+            subst (λ y. canonicalize y ≡ fraction binary32 y) xis refl
+        | inr nz ↦
+            let pv : 0 < v = positive nz in
+            let rem : v % 2 ^ 149 ≡ v = mod-eq_of_lt lt in
+            let whole : to_whole toward_zero binary32 (of_bits binary32 b) ≡ fin s 0 (pos 0) =
+              sym (trunc-small b small below) ∙ zero-fin s in
+            canon-fin (of_bits binary32 b) s v (2 ^ 149) at
+              ∙ sym (fraction-cut binary32 (of_bits binary32 b) s v (2 ^ 149) (two-pow-pos 149) at (omega only (rem, pv))
+                ∙ ap (sub binary32 (of_bits binary32 b)) whole
+                ∙ sub-zero binary32 (of_bits binary32 b) s v (2 ^ 149) pv at (of_bits-fits binary32 b))
+      ]
+    where
+      by-zero : b % 2 ^ 31 ≡ 0 → b ≡ cond (leb (2 ^ 31) b) (2 ^ 31) 0
+      by-zero z = by-top (leb (2 ^ 31) b) refl z
+        where
+          by-top : (c : Bool) → leb (2 ^ 31) b ≡ c → b % 2 ^ 31 ≡ 0 → b ≡ cond c (2 ^ 31) 0
+          by-top true same z = grind
+          by-top false same z = grind
+
+-- What every goal starts from.
+mod _ (b : ℕ) (small : b < 2 ^ 32) (x : Float) (back : of_bits binary32 b ≡ x) where
+  pub at-x : canonicalize (of_bits binary32 b) ≡ fraction binary32 (of_bits binary32 b) → canonicalize x ≡ fraction binary32 x
+  at-x h = subst (λ y. canonicalize y ≡ fraction binary32 y) back h
+
+pub parts-modff-returns-then-ix-ne0 {𝓁} : parts-modff-returns-then-ix-ne0-goal {𝓁}
+parts-modff-returns-then-ix-ne0 known =
+  let b = known.to_bits-ix.result in
+  let x = known.args.x in
+  let small = known.to_bits-ix.range in
+  let back : of_bits binary32 b ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary32 x known.ranges.x.0) in
+  let field : known.field.result ≡ b % 2 ^ 31 / 2 ^ 23 = known.field.is ∙ field-is b in
+  let low : bit_and b 8388607 ≡ b % 2 ^ 23 = low-mask 23 b in
+  let not_zero : eqb (b % 2 ^ 23) 0 ≡ false = (eqb-eq-false_iff (b % 2 ^ 23) 0).1 λ same. known.if-ix-ne0.is (low ∙ same) in
+  let isnan : of_bits binary32 b
+      ≡ nan (leb (2 ^ 31) b) (leb (quiet binary32) (b % 2 ^ 23)) (b % 2 ^ 23 % quiet binary32) =
+    ones-is b small (omega only (field, known.if-field-eq255.is))
+      ∙ ap (λ c. cond c (inf (leb (2 ^ 31) b))
+          (nan (leb (2 ^ 31) b) (leb (quiet binary32) (b % 2 ^ 23)) (b % 2 ^ 23 % quiet binary32))) not_zero in
+  at-x b small x back (subst (λ y. canonicalize y ≡ fraction binary32 y) (sym isnan) refl)
+
+pub parts-modff-returns-then-ix-ne0-clause-unnamed-2 {𝓁} : parts-modff-returns-then-ix-ne0-clause-unnamed-2-goal {𝓁}
+parts-modff-returns-then-ix-ne0-clause-unnamed-2 known =
+  let b = known.to_bits-ix.result in
+  let x = known.args.x in
+  let back : of_bits binary32 b ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary32 x known.ranges.x.0) in
+  let field : known.field.result ≡ b % 2 ^ 31 / 2 ^ 23 = known.field.is ∙ field-is b in
+  trunc-whole b known.to_bits-ix.range x back (omega only (field, known.if-field-ge150.is))
+
+pub parts-modff-returns-then-field-ge150 {𝓁} : parts-modff-returns-then-field-ge150-goal {𝓁}
+parts-modff-returns-then-field-ge150 known =
+  let b = known.to_bits-ix.result in
+  let x = known.args.x in
+  let small = known.to_bits-ix.range in
+  let back : of_bits binary32 b ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary32 x known.ranges.x.0) in
+  let field : known.field.result ≡ b % 2 ^ 31 / 2 ^ 23 = known.field.is ∙ field-is b in
+  let s = leb (2 ^ 31) b in
+  let zero : canonicalize known.from_bits.result ≡ fin s 0 (pos 0) =
+    ap canonicalize (known.from_bits.ensures.value ∙ sign-zero b small) in
+  let frac : fraction binary32 (of_bits binary32 b) ≡ fin s 0 (pos 0) = elim known.if-field-eq255.branch [
+    | inl way ↦
+        let low : bit_and b 8388607 ≡ b % 2 ^ 23 = low-mask 23 b in
+        let is_zero : eqb (b % 2 ^ 23) 0 ≡ true = grind (low, way.if-ix-ne0.is) in
+        let isinf : of_bits binary32 b ≡ inf s =
+          ones-is b small (omega only (field, way.if-field-eq255.is))
+            ∙ ap (λ c. cond c (inf s) (nan s (leb (quiet binary32) (b % 2 ^ 23)) (b % 2 ^ 23 % quiet binary32))) is_zero in
+        ap (fraction binary32) isinf
+    | inr way ↦
+        let k = b % 2 ^ 31 / 2 ^ 23 - 1 in
+        let big : 150 ≤ b % 2 ^ 31 / 2 ^ 23 = omega only (field, known.if-field-ge150.is) in
+        let below : b % 2 ^ 31 / 2 ^ 23 < 256 = omega only (mod-lt b (two-pow-pos 31)) in
+        let field2 : b % 2 ^ 31 / 2 ^ 23 ≡ suc k = omega only (big) in
+        let finite : suc k < 255 = omega only (field, field2, below, way.if-field-eq255.is) in
+        fraction-whole binary32 (of_bits binary32 b) s _ (2 ^ 149) (two-pow-pos 149)
+          (big-value b small k field2 finite (omega only (big)))
+  ] in
+  zero ∙ sym frac ∙ ap (fraction binary32) back
+
+pub parts-modff-returns-then-field-ge150-clause-unnamed-2 {𝓁} : parts-modff-returns-then-field-ge150-clause-unnamed-2-goal {𝓁}
+parts-modff-returns-then-field-ge150-clause-unnamed-2 known =
+  let b = known.to_bits-ix.result in
+  let x = known.args.x in
+  let back : of_bits binary32 b ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary32 x known.ranges.x.0) in
+  let field : known.field.result ≡ b % 2 ^ 31 / 2 ^ 23 = known.field.is ∙ field-is b in
+  trunc-whole b known.to_bits-ix.range x back (omega only (field, known.if-field-ge150.is))
+
+pub parts-modff-returns-then-field-lt127 {𝓁} : parts-modff-returns-then-field-lt127-goal {𝓁}
+parts-modff-returns-then-field-lt127 known =
+  let b = known.to_bits-ix.result in
+  let x = known.args.x in
+  let small = known.to_bits-ix.range in
+  let back : of_bits binary32 b ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary32 x known.ranges.x.0) in
+  let field : known.field.result ≡ b % 2 ^ 31 / 2 ^ 23 = known.field.is ∙ field-is b in
+  at-x b small x back (small-fraction b small (omega only (field, known.if-field-lt127.is)))
+
+pub parts-modff-returns-then-field-lt127-clause-unnamed-2 {𝓁} : parts-modff-returns-then-field-lt127-clause-unnamed-2-goal {𝓁}
+parts-modff-returns-then-field-lt127-clause-unnamed-2 known =
+  let b = known.to_bits-ix.result in
+  let x = known.args.x in
+  let back : of_bits binary32 b ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary32 x known.ranges.x.0) in
+  let field : known.field.result ≡ b % 2 ^ 31 / 2 ^ 23 = known.field.is ∙ field-is b in
+  trunc-zero b known.to_bits-ix.range x back known.from_bits-then-field-lt127.result
+    (omega only (field, known.if-field-lt127.is)) known.from_bits-then-field-lt127.ensures.value
+
+pub parts-modff-returns-then-ix-eq0 {𝓁} : parts-modff-returns-then-ix-eq0-goal {𝓁}
+parts-modff-returns-then-ix-eq0 known =
+  let b = known.to_bits-ix.result in
+  let x = known.args.x in
+  let small = known.to_bits-ix.range in
+  let back : of_bits binary32 b ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary32 x known.ranges.x.0) in
+  let field : known.field.result ≡ b % 2 ^ 31 / 2 ^ 23 = known.field.is ∙ field-is b in
+  let i = known.field.result - 127 in
+  let j = 23 - i in
+  let high : known.field.result < 150 = known.if-field-ge150.is in
+  let low : 127 ≤ known.field.result = known.if-field-lt127.is in
+  let k = b % 2 ^ 31 / 2 ^ 23 - 1 in
+  let field2 : b % 2 ^ 31 / 2 ^ 23 ≡ suc k = omega only (field, low) in
+  let mask : known.m.result ≡ 2 ^ j - 1 = known.m.is ∙ mask-is i (omega only (high)) in
+  let none : b % 2 ^ j ≡ 0 = sym (bit_and-two-pow-sub-one j b) ∙ ap (bit_and b) (sym mask) ∙ known.if-ix-eq0.is in
+  let s = leb (2 ^ 31) b in
+  ap canonicalize (known.from_bits-then-ix-eq0.ensures.value ∙ sign-zero b small)
+    ∙ sym (ap (fraction binary32) (sym back) ∙ mid-whole b small k j field2 (omega only (field, low, high)) (omega only) none)
+
+pub parts-modff-returns-then-ix-eq0-clause-unnamed-2 {𝓁} : parts-modff-returns-then-ix-eq0-clause-unnamed-2-goal {𝓁}
+parts-modff-returns-then-ix-eq0-clause-unnamed-2 known =
+  let b = known.to_bits-ix.result in
+  let x = known.args.x in
+  let back : of_bits binary32 b ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary32 x known.ranges.x.0) in
+  let field : known.field.result ≡ b % 2 ^ 31 / 2 ^ 23 = known.field.is ∙ field-is b in
+  let i = known.field.result - 127 in
+  let j = 23 - i in
+  let high : known.field.result < 150 = known.if-field-ge150.is in
+  let mask : known.m.result ≡ 2 ^ j - 1 = known.m.is ∙ mask-is i (omega only (high)) in
+  let none : b % 2 ^ j ≡ 0 = sym (bit_and-two-pow-sub-one j b) ∙ ap (bit_and b) (sym mask) ∙ known.if-ix-eq0.is in
+  let whole : x ≡ of_bits binary32 (b / 2 ^ j * 2 ^ j) =
+    let same : b ≡ b / 2 ^ j * 2 ^ j = omega only (div-add-mod b (2 ^ j), none, mul_comm (2 ^ j) (b / 2 ^ j)) in
+    sym back ∙ ap (of_bits binary32) same in
+  trunc-cut b known.to_bits-ix.range x back x j (omega only (field, known.if-field-lt127.is)) (omega only (field, high))
+    (omega only (field)) whole
+
+-- The whole part, as the code cuts it.
+mod _ (b : ℕ) (small : b < 2 ^ 32) (m i : ℕ) where
+  pub cut-is : m ≡ 8388607 / 2 ^ i → i ≤ 23
+      → bit_and b (2 ^ 32 - 1 - m) ≡ b / 2 ^ (23 - i) * 2 ^ (23 - i)
+  cut-is mis le =
+      ap (λ n. bit_and b (2 ^ 32 - 1 - n)) mis ∙ ap (bit_and b) (mask-pow i le)
+        ∙ bit_and-bit_not-two-pow-sub-one 32 (23 - i) b small
+
+pub parts-modff-returns-clause-unnamed-2 {𝓁} : parts-modff-returns-clause-unnamed-2-goal {𝓁}
+parts-modff-returns-clause-unnamed-2 known =
+  let b = known.to_bits-ix.result in
+  let x = known.args.x in
+  let back : of_bits binary32 b ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary32 x known.ranges.x.0) in
+  let field : known.field.result ≡ b % 2 ^ 31 / 2 ^ 23 = known.field.is ∙ field-is b in
+  let i = known.field.result - 127 in
+  let j = 23 - i in
+  let high : known.field.result < 150 = known.if-field-ge150.is in
+  let cut = cut-is b known.to_bits-ix.range known.m.result i known.m.is (omega only (high)) in
+  trunc-cut b known.to_bits-ix.range x back known.from_bits-whole.result j (omega only (field, known.if-field-lt127.is))
+    (omega only (field, high)) (omega only (field)) (known.from_bits-whole.ensures.value ∙ ap (of_bits binary32) cut)
+
+pub parts-modff-returns {𝓁} : parts-modff-returns-goal {𝓁}
+parts-modff-returns known =
+  let b = known.to_bits-ix.result in
+  let x = known.args.x in
+  let small = known.to_bits-ix.range in
+  let back : of_bits binary32 b ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary32 x known.ranges.x.0) in
+  let field : known.field.result ≡ b % 2 ^ 31 / 2 ^ 23 = known.field.is ∙ field-is b in
+  let i = known.field.result - 127 in
+  let j = 23 - i in
+  let high : known.field.result < 150 = known.if-field-ge150.is in
+  let low : 127 ≤ known.field.result = known.if-field-lt127.is in
+  let k = b % 2 ^ 31 / 2 ^ 23 - 1 in
+  let field2 : b % 2 ^ 31 / 2 ^ 23 ≡ suc k = omega only (field, low) in
+  let mask : known.m.result ≡ 2 ^ j - 1 = known.m.is ∙ mask-is i (omega only (high)) in
+  let eqm : bit_and b known.m.result ≡ b % 2 ^ j = ap (bit_and b) mask ∙ bit_and-two-pow-sub-one j b in
+  let some : 0 < b % 2 ^ j = omega only (eqm, known.if-ix-eq0.is) in
+  let cut = cut-is b small known.m.result i known.m.is (omega only (high)) in
+  let w = known.from_bits-whole.result in
+  let whole : w ≡ to_whole toward_zero binary32 (of_bits binary32 b) =
+    known.from_bits-whole.ensures.value ∙ ap (of_bits binary32) cut
+      ∙ trunc-mid b small k j field2 (omega only (field, low, high)) (omega only) in
+  let wc : canonicalize w ≡ to_whole toward_zero binary32 x =
+    trunc-cut b small x back w j (omega only (field, low)) (omega only (field, high)) (omega only (field))
+      (known.from_bits-whole.ensures.value ∙ ap (of_bits binary32) cut) in
+  let xc : canonicalize x ≡ x =
+    ap canonicalize (sym back) ∙ canon-normal b small k field2 (omega only (field, high)) ∙ back in
+  let diff : canonicalize known.from_bits-2.result ≡ sub binary32 x (to_whole toward_zero binary32 x) =
+    ap canonicalize known.from_bits-2.ensures.value ∙ known.to_bits.ensures.value
+      ∙ ap (λ y. sub binary32 y known.new-2.result) (known.new.ensures.value ∙ xc)
+      ∙ ap (sub binary32 x) (known.new-2.ensures.value ∙ wc) in
+  diff ∙ sym (ap (fraction binary32) (sym back)
+    ∙ mid-cut b small k j field2 (omega only (field, low, high)) (omega only) some
+    ∙ ap (λ y. sub binary32 y (to_whole toward_zero binary32 y)) back)

@@ -1,0 +1,29 @@
+-- Copyright 2026 The libm-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.libm.crate.given use remainders-reduce-given, remainders-reduce_quo-given, remainders-reduce_quof-given, remainders-reducef-given
+from RattleGenerated.Prelude use ℕ, ◌%◌, ◌*◌, ◌/◌, ◌<◌, ◌^◌, ◌≡◌
+
+-- x stays below 2 y, and is x0 times 2 ^ i modulo y.
+abbrev pub remainders-reduce {𝓁} : remainders-reduce-given {𝓁, _}
+remainders-reduce = record {
+  loop-i = λ now. (now.x < 2 * now.y) × (now.x % now.y ≡ now.args.x0 * 2 ^ now.i % now.y);
+}
+
+abbrev pub remainders-reducef {𝓁} : remainders-reducef-given {𝓁, _}
+remainders-reducef = record {
+  loop-i = λ now. (now.x < 2 * now.y) × (now.x % now.y ≡ now.args.x0 * 2 ^ now.i % now.y);
+}
+
+-- x is x0 times 2 ^ i modulo y, and q the low 32 bits of the quotient.
+abbrev pub remainders-reduce_quo {𝓁} : remainders-reduce_quo-given {𝓁, _}
+remainders-reduce_quo = record {
+  loop-i = λ now. (now.x ≡ now.args.x0 * 2 ^ now.i % now.y) × (now.q ≡ now.args.x0 * 2 ^ now.i / now.y % 2 ^ 32);
+}
+
+abbrev pub remainders-reduce_quof {𝓁} : remainders-reduce_quof-given {𝓁, _}
+remainders-reduce_quof = record {
+  loop-i = λ now. (now.x ≡ now.args.x0 * 2 ^ now.i % now.y) × (now.q ≡ now.args.x0 * 2 ^ now.i / now.y % 2 ^ 32);
+}

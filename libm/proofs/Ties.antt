@@ -1,0 +1,192 @@
+-- Copyright 2026 The libm-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Rounding to the nearest whole number, ties away from zero or to even, by the value of a float.
+
+from Prim.Native.Nat use Ordering, compare, suc, zero
+use Prim.Native.Nat.compare
+from RattleGenerated.Prelude use Bool, cond, false, true, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≡◌, ◌≤◌
+from RattleGenerated.Prelude use inl, inr, ◌⊎◌
+from Rattle.libm.crate.proofs.Value use exact-of-value
+from RattleIeee.Arithmetic use
+    Rounding, closest, ties_away, ties_even, to_whole, toward_negative, toward_positive, toward_zero
+from RattleIeee.Float use Float, Format, down, fin, inf, nan, up
+from RattleIeee.Round use nearest, round
+from RattleSep.Proofs.Floats use same_quotient
+from RattleSep.Proofs.Ieee.Exact use HasValue
+from RattleSep.Proofs.Ieee.Fits use down_pos
+from native.Nat use
+    add-mul-div_left, add-mul-mod_self_left, div-add-mod, div-eq_of_lt, div-eq_of_lt-le, eq_of_mul-eq-mul_right,
+    lt_of_mul-lt-mul_right, mod-eq_of_lt, mul-div-mul_right, mul-div_left, mul-lt-mul_of_pos_right, mul-mod_left, mul-one,
+    mul_comm
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+-- The native comparison, by the order.
+pub cmp-lt : (m n : ℕ) → m < n → compare m n ≡ Ordering.lt
+cmp-lt zero zero h = let no : ⊥ = omega only (h) in absurd no
+cmp-lt zero (suc n) h = compare.zero-suc n
+cmp-lt (suc m) zero h = let no : ⊥ = omega only (h) in absurd no
+cmp-lt (suc m) (suc n) h = compare.suc-suc m n ∙ cmp-lt m n (omega only (h))
+
+pub cmp-eq : (m n : ℕ) → m ≡ n → compare m n ≡ Ordering.eq
+cmp-eq zero zero h = compare.zero-zero
+cmp-eq zero (suc n) h = let no : ⊥ = omega only (h) in absurd no
+cmp-eq (suc m) zero h = let no : ⊥ = omega only (h) in absurd no
+cmp-eq (suc m) (suc n) h = compare.suc-suc m n ∙ cmp-eq m n (omega only (h))
+
+pub cmp-gt : (m n : ℕ) → n < m → compare m n ≡ Ordering.gt
+cmp-gt zero zero h = let no : ⊥ = omega only (h) in absurd no
+cmp-gt zero (suc n) h = let no : ⊥ = omega only (h) in absurd no
+cmp-gt (suc m) zero h = compare.suc-zero m
+cmp-gt (suc m) (suc n) h = compare.suc-suc m n ∙ cmp-gt m n (omega only (h))
+
+-- The nearest whole number of a / d, ties to even, by how twice the remainder compares with d.
+pub closest-lt : (a d : ℕ) → a % d * 2 < d → closest a d ≡ a / d
+closest-lt a d h = ap (nearest (a / d)) (cmp-lt (a % d * 2) d h)
+
+pub closest-eq : (a d : ℕ) → a % d * 2 ≡ d → closest a d ≡ a / d + a / d % 2
+closest-eq a d h = ap (nearest (a / d)) (cmp-eq (a % d * 2) d h)
+
+pub closest-gt : (a d : ℕ) → d < a % d * 2 → closest a d ≡ suc (a / d)
+closest-gt a d h = ap (nearest (a / d)) (cmp-gt (a % d * 2) d h)
+
+-- Both roundings give the same for a / d and v / c when the two fractions are equal.
+pub half-scale : (a d v c : ℕ) → 0 < d → 0 < c → a * c ≡ v * d → (2 * a + d) / (2 * d) ≡ (2 * v + c) / (2 * c)
+half-scale a d v c pd pc same =
+    let e : (2 * a + d) * (2 * c) ≡ (2 * v + c) * (2 * d) = grind (same) in
+    ap (λ n. n / (2 * d)) (sym (mul-one (2 * a + d)))
+      ∙ same_quotient (2 * a + d) (2 * v + c) 1 (2 * d) (2 * c) (omega only (pd)) (omega only (pc)) e
+      ∙ ap (λ n. n / (2 * c)) (mul-one (2 * v + c))
+
+pub closest-scale : (a d v c : ℕ) → 0 < d → 0 < c → a * c ≡ v * d → closest a d ≡ closest v c
+closest-scale a d v c pd pc same =
+    let q : a / d ≡ v / c =
+      ap (λ n. n / d) (sym (mul-one a)) ∙ same_quotient a v 1 d c pd pc same ∙ ap (λ n. n / c) (mul-one v) in
+    let r = a % d in
+    let r2 = v % c in
+    let ad : d * (a / d) + r ≡ a = div-add-mod a d in
+    let vc : c * (v / c) + r2 ≡ v = div-add-mod v c in
+    let rc : r * c ≡ r2 * d = grind only (same, ad, vc, q) in
+    let rc2 : r * 2 * c ≡ r2 * 2 * d = grind only (rc) in
+    let cd : d * c ≡ c * d = mul_comm d c in
+    let cases : (r * 2 < d) ⊎ ((r * 2 ≡ d) ⊎ (d < r * 2)) = omega only in
+    elim cases [
+      | inl lt ↦
+          let a1 : r * 2 * c < d * c = mul-lt-mul_of_pos_right lt pc in
+          let a2 : r2 * 2 < c = lt_of_mul-lt-mul_right d (omega only (a1, rc2, cd)) in
+          closest-lt a d lt ∙ q ∙ sym (closest-lt v c a2)
+      | inr more ↦ elim more [
+          | inl eq ↦
+              let e1 : r * 2 * c ≡ d * c = ap (λ n. n * c) eq in
+              let e2 : r2 * 2 ≡ c = eq_of_mul-eq-mul_right d pd (r2 * 2) c (omega only (e1, rc2, cd)) in
+              closest-eq a d eq ∙ ap (λ n. n + n % 2) q ∙ sym (closest-eq v c e2)
+          | inr gt ↦
+              let g1 : d * c < r * 2 * c = mul-lt-mul_of_pos_right gt pc in
+              let g2 : c < r2 * 2 = lt_of_mul-lt-mul_right d (omega only (g1, rc2, cd)) in
+              closest-gt a d gt ∙ ap suc q ∙ sym (closest-gt v c g2)
+        ]
+    ]
+
+-- The two roundings of a float with value v / c.
+pub away-of-value : (f : Format) (x : Float) (s : Bool) (v c : ℕ) → 0 < c → HasValue x s v c
+    → to_whole ties_away f x ≡ round f s ((2 * v + c) / (2 * c)) 1
+away-of-value f (nan _ _ _) s v c p h = absurd h
+away-of-value f (inf _) s v c p h = absurd h
+away-of-value f (fin true m e) s v c p h =
+    ap (λ n. round f true n 1) (half-scale (m * up e) (down e) v c (down_pos e) p h.1)
+      ∙ ap (λ t. round f t ((2 * v + c) / (2 * c)) 1) h.0
+away-of-value f (fin false m e) s v c p h =
+    ap (λ n. round f false n 1) (half-scale (m * up e) (down e) v c (down_pos e) p h.1)
+      ∙ ap (λ t. round f t ((2 * v + c) / (2 * c)) 1) h.0
+
+pub even-of-value : (f : Format) (x : Float) (s : Bool) (v c : ℕ) → 0 < c → HasValue x s v c
+    → to_whole ties_even f x ≡ round f s (closest v c) 1
+even-of-value f (nan _ _ _) s v c p h = absurd h
+even-of-value f (inf _) s v c p h = absurd h
+even-of-value f (fin true m e) s v c p h =
+    ap (λ n. round f true n 1) (closest-scale (m * up e) (down e) v c (down_pos e) p h.1)
+      ∙ ap (λ t. round f t (closest v c) 1) h.0
+even-of-value f (fin false m e) s v c p h =
+    ap (λ n. round f false n 1) (closest-scale (m * up e) (down e) v c (down_pos e) p h.1)
+      ∙ ap (λ t. round f t (closest v c) 1) h.0
+
+-- A whole value is its own whole part, for every rounding.
+pub whole-of-value : (r : Rounding) (f : Format) (x : Float) (s : Bool) (w c : ℕ) → 0 < c
+    → HasValue x s (w * c) c → to_whole r f x ≡ round f s w 1
+whole-of-value toward_zero f x s w c p h = exact-of-value toward_zero tt f x s w c p h
+whole-of-value toward_negative f x s w c p h = exact-of-value toward_negative tt f x s w c p h
+whole-of-value toward_positive f x s w c p h = exact-of-value toward_positive tt f x s w c p h
+whole-of-value ties_away f x s w c p h =
+    let e : 2 * (w * c) + c ≡ c + 2 * c * w = grind only in
+    let none : c / (2 * c) ≡ 0 = div-eq_of_lt (omega only (p)) in
+    let q : (2 * (w * c) + c) / (2 * c) ≡ w =
+      ap (λ n. n / (2 * c)) e ∙ add-mul-div_left c w (omega only (p)) ∙ ap (λ n. n + w) none ∙ omega only in
+    away-of-value f x s (w * c) c p h ∙ ap (λ n. round f s n 1) q
+whole-of-value ties_even f x s w c p h =
+    let zero_r : w * c % c ≡ 0 = mul-mod_left w c in
+    let lt : w * c % c * 2 < c = omega only (zero_r, p) in
+    even-of-value f x s (w * c) c p h ∙ ap (λ n. round f s n 1) (closest-lt (w * c) c lt ∙ mul-div_left w p)
+
+-- With n = v + p * w, v below p and p = 2h: half up, and to even, as a carry out of the j bits below the point.
+pub away-arith : (n v w h p : ℕ) → 0 < h → p ≡ 2 * h → n ≡ v + p * w → (2 * n + p) / (2 * p) ≡ w + (v + h) / p
+away-arith n v w h p ph ish same =
+    let e1 : 2 * n + p ≡ (n + h) * 2 = omega only (ish) in
+    let e2 : 2 * p ≡ p * 2 = omega only in
+    let e3 : n + h ≡ v + h + p * w = omega only (same) in
+    ap (λ m. m / (2 * p)) e1 ∙ ap (λ m. (n + h) * 2 / m) e2 ∙ mul-div-mul_right (n + h) p (omega only)
+      ∙ ap (λ m. m / p) e3 ∙ add-mul-div_left (v + h) w (omega only (ph, ish)) ∙ omega only
+
+pub even-arith : (n v w h p : ℕ) → 0 < h → p ≡ 2 * h → n ≡ v + p * w → v < p
+    → closest n p ≡ w + (v + (h - 1 + w % 2)) / p
+even-arith n v w h p ph ish same small =
+    let p2 : 0 < p = omega only (ph, ish) in
+    let quot : n / p ≡ w =
+      ap (λ m. m / p) same ∙ add-mul-div_left v w p2 ∙ ap (λ m. m + w) (div-eq_of_lt small) ∙ omega only in
+    let rem : n % p ≡ v =
+      ap (λ m. m % p) same ∙ add-mul-mod_self_left v p w ∙ mod-eq_of_lt small in
+    let par : (w % 2 ≡ 0) ⊎ (w % 2 ≡ 1) = omega only in
+    let cases : (v < h) ⊎ ((v ≡ h) ⊎ (h < v)) = omega only in
+    elim cases [
+      | inl lt ↦
+          let none : (v + (h - 1 + w % 2)) / p ≡ 0 = div-eq_of_lt (omega only (lt, par, ph, ish)) in
+          closest-lt n p (omega only (rem, lt, ish)) ∙ quot ∙ omega only (none)
+      | inr more ↦ elim more [
+          | inl eq ↦
+              let bit : (v + (h - 1 + w % 2)) / p ≡ w % 2 = elim par [
+                | inl z ↦
+                    let e : v + (h - 1 + w % 2) ≡ p - 1 = omega only (z, eq, ph, ish) in
+                    ap (λ m. m / p) e ∙ div-eq_of_lt {n = p - 1} (omega only (p2)) ∙ sym z
+                | inr o ↦ div-eq_of_lt-le {k = 1} p {m = v + (h - 1 + w % 2)} (omega only (o, eq, ph, ish))
+                    (omega only (o, eq, ph, ish)) ∙ sym o
+              ] in
+              closest-eq n p (omega only (rem, eq, ish)) ∙ ap (λ m. m + m % 2) quot ∙ ap (λ m. w + m) (sym bit)
+          | inr gt ↦
+              let one : (v + (h - 1 + w % 2)) / p ≡ 1 =
+                div-eq_of_lt-le {k = 1} p {m = v + (h - 1 + w % 2)} (omega only (gt, par, small, ish))
+                  (omega only (gt, par, small, ish)) in
+              closest-gt n p (omega only (rem, gt, ish)) ∙ ap suc quot ∙ omega only (one)
+        ]
+    ]
+
+-- Below one: the value v / c rounds to zero or to one.
+pub away-zero : (v c : ℕ) → 2 * v < c → (2 * v + c) / (2 * c) ≡ 0
+away-zero v c h = div-eq_of_lt (omega only (h))
+
+pub away-one : (v c : ℕ) → c ≤ 2 * v → v < c → (2 * v + c) / (2 * c) ≡ 1
+away-one v c lo hi = div-eq_of_lt-le {k = 1} (2 * c) {m = 2 * v + c} (omega only (lo)) (omega only (hi))
+
+pub even-zero : (v c : ℕ) → 2 * v ≤ c → v < c → closest v c ≡ 0
+even-zero v c lo hi =
+    let rem : v % c ≡ v = mod-eq_of_lt hi in
+    let quot : v / c ≡ 0 = div-eq_of_lt hi in
+    let cases : (2 * v < c) ⊎ (2 * v ≡ c) = omega only (lo) in
+    elim cases [
+      | inl lt ↦ closest-lt v c (omega only (rem, lt)) ∙ quot
+      | inr eq ↦ closest-eq v c (omega only (rem, eq)) ∙ ap (λ m. m + m % 2) quot
+    ]
+
+pub even-one : (v c : ℕ) → c < 2 * v → v < c → closest v c ≡ 1
+even-one v c lo hi =
+    let rem : v % c ≡ v = mod-eq_of_lt hi in
+    let quot : v / c ≡ 0 = div-eq_of_lt hi in
+    closest-gt v c (omega only (rem, lo)) ∙ ap suc quot

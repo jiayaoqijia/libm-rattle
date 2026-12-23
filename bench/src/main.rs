@@ -16,6 +16,9 @@ pub fn unary64(f: usize, x: f64) -> f64 {
         13 => libm::tan(x),
         14 => libm::atan(x),
         15 => libm::cbrt(x),
+        17 => libm::rint(x),
+        18 => libm::round(x),
+        19 => libm::frexp(x).0,
         _ => libm::ceil(x),
     }
 }
@@ -26,6 +29,9 @@ pub fn binary64(f: usize, x: f64, y: f64) -> f64 {
         3 => libm::fmin(x, y),
         4 => libm::fmax(x, y),
         16 => libm::pow(x, y),
+        20 => libm::fmod(x, y),
+        21 => libm::remainder(x, y),
+        22 => libm::remquo(x, y).0,
         _ => libm::fdim(x, y),
     }
 }
@@ -50,6 +56,10 @@ pub fn binary32(f: usize, x: f32, y: f32) -> f32 {
         4 => libm::fmaxf(x, y),
         _ => libm::fdimf(x, y),
     }
+}
+
+pub fn scaled(x: f64, n: i32) -> f64 {
+    libm::scalbn(x, n)
 }
 
 fn main() {

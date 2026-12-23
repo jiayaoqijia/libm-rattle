@@ -1,0 +1,367 @@
+-- Copyright 2026 The libm-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The answers for frexpf: the fraction keeps the odd significand of x, with the exponent that puts it in [1/2, 1).
+
+from RattleGenerated.Prelude use ThisTarget
+mod Frexp32 ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, bit_or, log2, suc, zero
+from Rattle.libm.crate.needs use
+    parts-frexpf-overflow_sub-shift-goal, parts-frexpf-returns-goal, parts-frexpf-returns-clause-unnamed-2-goal,
+    parts-frexpf-returns-then-field-eq0-goal, parts-frexpf-returns-then-field-eq0-clause-unnamed-2-goal,
+    parts-frexpf-returns-then-field-eq255-goal, parts-frexpf-returns-then-field-eq255-clause-unnamed-2-goal,
+    parts-frexpf-returns-then-t-eq0-goal, parts-frexpf-returns-then-t-eq0-clause-unnamed-2-goal
+from Rattle.libm.specs use frexp_exponent, frexp_fraction
+from Rattle.libm.crate.proofs.Fields use hid-mod, low-mask, of_bits-fields, of_bits-signed, sign-or, top-bit
+from Rattle.libm.crate.proofs.Whole32 use field-is, normal-parts, parts
+from RattleGenerated.Prelude use Bool, cond, false, true, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≡◌, ◌≤◌
+from RattleGenerated.Prelude use inl, inr, ◌⊎◌
+from RattleIntegers.Integer use difference, neg_ℤ, negative_part, negsuc, pos, positive_part, ℤ, ◌+ℤ◌, ◌-ℤ◌
+from RattleIntegers.Proofs.Integer use
+    eq_of_parts, negative_part-add, negative_part-difference, negative_part-neg, positive_part-add, positive_part-difference,
+    positive_part-neg
+from RattleIeee.Bits use of_bits, of_fields, quiet
+from RattleIeee.Float use Float, binary32, canonicalize, fin, inf, nan
+from RattleIeee.Round use count_trailing_zeros, minus, odd, size
+from RattleSep.Proofs.Ieee.Bits use of_bits-to_bits
+from RattleSep.Proofs.Ieee.Digits use odd_after_zeros, size_exact, zeros_divide, zeros_of_shifted
+from RattleSep.Proofs.Ieee.Numbers use lt_of_pow-lt
+from native.Bits use bit_and-two-pow, log2_self-le, lt-log2_self, two-pow-pos
+from native.Bool use eqb, eqb-eq-false_iff, leb
+from native.Nat use
+    div-add-mod, div-eq_of_lt, le_of_mul-le-mul_right, lt_of_mul-lt-mul_right, mod-eq_of_lt, mod-lt, mul-div_left,
+    mul-le-mul_right, mul-lt-mul_of_pos_right, mul_assoc, mul_comm, pow-add
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+pub pos-of-mul : (m p q : ℕ) → m * p ≡ q → 0 < q → 0 < m
+pos-of-mul zero p q e h = let no : ⊥ = omega only (e, h) in absurd no
+pos-of-mul (suc m) p q e h = omega only
+
+-- The odd significand of a positive q, and its exponent.
+pub odd-is : (s : Bool) (q k : ℕ) → 0 < q
+    → odd 24 s q k 149 ≡ fin s (q / 2 ^ count_trailing_zeros 24 q) (minus (k + count_trailing_zeros 24 q) 149)
+odd-is s zero k p = let no : ⊥ = omega only (p) in absurd no
+odd-is s (suc q) k p = refl
+
+pub minus-frac : (z : ℕ) → z ≤ 23 → minus 0 (24 - z) ≡ minus (125 + z) 149
+minus-frac z le =
+    let l1 : leb (24 - z) 0 ≡ false = grind (le) in
+    let l2 : leb 149 (125 + z) ≡ false = grind (le) in
+    let s1 : minus 0 (24 - z) ≡ cond (leb (24 - z) 0) (pos (0 - (24 - z))) (negsuc (24 - z - suc 0)) = refl in
+    let s2 : minus (125 + z) 149 ≡ cond (leb 149 (125 + z)) (pos (125 + z - 149)) (negsuc (149 - suc (125 + z))) =
+      refl in
+    let n : 24 - z - suc 0 ≡ 149 - suc (125 + z) = omega only (le) in
+    s1 ∙ ap (λ c. cond c (pos (0 - (24 - z))) (negsuc (24 - z - suc 0))) l1 ∙ ap negsuc n
+      ∙ sym (s2 ∙ ap (λ c. cond c (pos (125 + z - 149)) (negsuc (149 - suc (125 + z)))) l2)
+
+-- A positive M with M * 2 ^ z in [2 ^ 23, 2 ^ 24) has 24 - z digits, and its fraction is M * 2 ^ -(24 - z).
+pub frac-core : (s : Bool) (m z : ℕ) (e : ℤ) → 0 < m → 2 ^ 23 ≤ m * 2 ^ z → m * 2 ^ z < 2 ^ 24
+    → (size m ≡ 24 - z) × (z ≤ 23) × (fin s m (minus (125 + z) 149) ≡ frexp_fraction (fin s m e))
+frac-core s m z e pm lo hi =
+    let pz = two-pow-pos z in
+    let one : 1 * 2 ^ z ≤ m * 2 ^ z = mul-le-mul_right (2 ^ z) (omega only (pm)) in
+    let zl : z < 24 = lt_of_pow-lt z 24 (omega only (one, hi)) in
+    let s23 : 23 - z + z ≡ 23 = omega only (zl) in
+    let s24 : 24 - z + z ≡ 24 = omega only (zl) in
+    let e23 : 2 ^ (23 - z) * 2 ^ z ≡ 2 ^ 23 = sym (pow-add 2 (23 - z) z) ∙ ap (λ n. 2 ^ n) s23 in
+    let e24 : 2 ^ (24 - z) * 2 ^ z ≡ 2 ^ 24 = sym (pow-add 2 (24 - z) z) ∙ ap (λ n. 2 ^ n) s24 in
+    let mlo : 2 ^ (23 - z) ≤ m = le_of_mul-le-mul_right (omega only (lo, e23)) pz in
+    let mhi : m < 2 ^ (24 - z) = lt_of_mul-lt-mul_right (2 ^ z) (omega only (hi, e24)) in
+    let sz : suc (23 - z) ≡ 24 - z = omega only (zl) in
+    let digits : size m ≡ 24 - z = size_exact m (23 - z) mlo (subst (λ n. m < 2 ^ n) (sym sz) mhi) ∙ sz in
+    let nz : eqb m 0 ≡ false = (eqb-eq-false_iff m 0).1 λ same. omega only (same, pm) in
+    let step : frexp_fraction (fin s m e) ≡ cond (eqb m 0) (fin s m e) (fin s m (minus 0 (size m))) = refl in
+    (digits, omega only (zl),
+      ap (λ n. fin s m n) (sym (minus-frac z (omega only (zl)))) ∙ ap (λ n. fin s m (minus 0 n)) (sym digits)
+        ∙ sym (step ∙ ap (λ c. cond c (fin s m e) (fin s m (minus 0 (size m)))) nz))
+
+pub exponent-is : (s : Bool) (m : ℕ) (e : ℤ) → 0 < m → frexp_exponent (fin s m e) ≡ e +ℤ pos (size m)
+exponent-is s m e pm =
+    let nz : eqb m 0 ≡ false = (eqb-eq-false_iff m 0).1 λ same. omega only (same, pm) in
+    let step : frexp_exponent (fin s m e) ≡ cond (eqb m 0) (pos 0) (e +ℤ pos (size m)) = refl in
+    step ∙ ap (λ c. cond c (pos 0) (e +ℤ pos (size m))) nz
+
+-- The exponents, as integers.
+pub exp-normal : (k z : ℕ) → z ≤ 23 → minus (k + z) 149 +ℤ pos (24 - z) ≡ pos (suc k) -ℤ pos 126
+exp-normal k z le =
+    let a = difference (k + z) 149 in
+    let r = pos (suc k) +ℤ negsuc 125 in
+    eq_of_parts (a +ℤ pos (24 - z)) r
+      (omega only (positive_part-add a (pos (24 - z)), negative_part-add a (pos (24 - z)),
+        positive_part-difference (k + z) 149, negative_part-difference (k + z) 149,
+        positive_part-add (pos (suc k)) (negsuc 125), negative_part-add (pos (suc k)) (negsuc 125), le))
+
+pub exp-sub : (z h : ℕ) → z + h ≤ 23 → minus (0 + z) 149 +ℤ pos (24 - (z + h)) ≡ neg_ℤ (pos 125) -ℤ pos h
+exp-sub z h le =
+    let a = difference (0 + z) 149 in
+    let r = negsuc 124 +ℤ neg_ℤ (pos h) in
+    eq_of_parts (a +ℤ pos (24 - (z + h))) r
+      (omega only (positive_part-add a (pos (24 - (z + h))), negative_part-add a (pos (24 - (z + h))),
+        positive_part-difference (0 + z) 149, negative_part-difference (0 + z) 149,
+        positive_part-add (negsuc 124) (neg_ℤ (pos h)), negative_part-add (negsuc 124) (neg_ℤ (pos h)),
+        positive_part-neg (pos h), negative_part-neg (pos h), le))
+
+-- A normal pattern, as the model's odd form.
+pub pattern-odd : (s : Bool) (k t : ℕ) → t < 2 ^ 23 → suc k < 255
+    → of_bits binary32 (suc k * 2 ^ 23 + t + cond s (2 ^ 31) 0) ≡ odd 24 s (2 ^ 23 + t) k 149
+pattern-odd s k t small finite =
+    let r = suc k * 2 ^ 23 + t in
+    let hi : r / 2 ^ 23 ≡ suc k = omega only (small) in
+    let lo : r % 2 ^ 23 ≡ t = omega only (small) in
+    let fields : of_bits binary32 (r + cond s (2 ^ 31) 0) ≡ of_fields binary32 s (suc k) t =
+      of_bits-signed binary32 s r omega ∙ ap (λ u. of_fields binary32 s u (r % 2 ^ 23)) hi
+        ∙ ap (λ u. of_fields binary32 s (suc k) u) lo in
+    let not_ones : eqb (suc k) 255 ≡ false = (eqb-eq-false_iff (suc k) 255).1 λ same. omega (same, finite) in
+    fields ∙ rw not_ones refl
+
+mod _ (b : ℕ) (small : b < 2 ^ 32) where
+  -- The code's pattern: 126 in the field, a fraction u, and the sign of b.
+  pub result-pattern : (u : ℕ) → u < 2 ^ 23
+      → of_bits binary32 (bit_or (1056964608 + u) (bit_and b 2147483648))
+        ≡ odd 24 (leb (2 ^ 31) b) (2 ^ 23 + u) 125 149
+  result-pattern u lt =
+      let or : bit_or (1056964608 + u) (bit_and b 2147483648)
+          ≡ 126 * 2 ^ 23 + u + cond (leb (2 ^ 31) b) (2 ^ 31) 0 =
+        sign-or 31 (1056964608 + u) b (omega only (lt))
+          ∙ ap (λ c. 1056964608 + u + cond c (2 ^ 31) 0) (top-bit 31 b small) in
+      ap (of_bits binary32) or ∙ pattern-odd (leb (2 ^ 31) b) 125 u lt omega
+
+  -- The field of all ones: x is its own fraction, with exponent 0.
+  pub ones-own : b % 2 ^ 31 / 2 ^ 23 ≡ 255
+      → (frexp_fraction (of_bits binary32 b) ≡ of_bits binary32 b) × (frexp_exponent (of_bits binary32 b) ≡ pos 0)
+  ones-own field =
+      let s = leb (2 ^ 31) b in
+      let t = b % 2 ^ 23 in
+      let fields : of_bits binary32 b ≡ cond (eqb t 0) (inf s) (nan s (leb (quiet binary32) t) (t % quiet binary32)) =
+        of_bits-fields binary32 b ∙ ap (λ n. of_fields binary32 s n t) field in
+      (ap frexp_fraction fields ∙ by-cond (eqb t 0) ∙ sym fields, ap frexp_exponent fields ∙ by-exp (eqb t 0))
+    where
+      by-cond : (c : Bool) → frexp_fraction (cond c (inf (leb (2 ^ 31) b)) (nan (leb (2 ^ 31) b) (leb (quiet binary32) (b % 2 ^ 23)) (b % 2 ^ 23 % quiet binary32)))
+          ≡ cond c (inf (leb (2 ^ 31) b)) (nan (leb (2 ^ 31) b) (leb (quiet binary32) (b % 2 ^ 23)) (b % 2 ^ 23 % quiet binary32))
+      by-cond true = refl
+      by-cond false = refl
+      by-exp : (c : Bool) → frexp_exponent (cond c (inf (leb (2 ^ 31) b)) (nan (leb (2 ^ 31) b) (leb (quiet binary32) (b % 2 ^ 23)) (b % 2 ^ 23 % quiet binary32)))
+          ≡ pos 0
+      by-exp true = refl
+      by-exp false = refl
+
+  -- Zero: its own fraction, with exponent 0.
+  pub zero-own : b % 2 ^ 31 ≡ 0
+      → (frexp_fraction (of_bits binary32 b) ≡ of_bits binary32 b) × (frexp_exponent (of_bits binary32 b) ≡ pos 0)
+  zero-own z =
+      let pieces = parts b small in
+      let low : b % 2 ^ 31 % 2 ^ 23 ≡ b % 2 ^ 23 = hid-mod binary32 b in
+      let just : b ≡ cond (leb (2 ^ 31) b) (2 ^ 31) 0 = omega only (pieces, z, low) in
+      let is : of_bits binary32 b ≡ fin (leb (2 ^ 31) b) 0 (pos 0) = ap (of_bits binary32) just ∙ by-sign (leb (2 ^ 31) b) in
+      (ap frexp_fraction is ∙ sym is, ap frexp_exponent is)
+    where
+      by-sign : (c : Bool) → of_bits binary32 (cond c (2 ^ 31) 0) ≡ fin c 0 (pos 0)
+      by-sign true = refl
+      by-sign false = refl
+
+  -- A normal x: the field is set to 126, and the exponent is the field less 126.
+  pub normal-frexp : (k : ℕ) → b % 2 ^ 31 / 2 ^ 23 ≡ suc k → suc k < 255
+      → (of_bits binary32 (bit_or (1056964608 + b % 2 ^ 23) (bit_and b 2147483648))
+          ≡ frexp_fraction (of_bits binary32 b))
+        × (frexp_exponent (of_bits binary32 b) ≡ pos (suc k) -ℤ pos 126)
+  normal-frexp k field finite =
+      let s = leb (2 ^ 31) b in
+      let t = b % 2 ^ 23 in
+      let t_small : t < 2 ^ 23 = mod-lt b (two-pow-pos 23) in
+      let q = 2 ^ 23 + t in
+      let z = count_trailing_zeros 24 q in
+      let m = q / 2 ^ z in
+      let dz : m * 2 ^ z ≡ q = zeros_divide 24 q in
+      let pm : 0 < m = pos-of-mul m (2 ^ z) q dz (omega only) in
+      let x-is : of_bits binary32 b ≡ fin s m (minus (k + z) 149) =
+        ap (of_bits binary32) (normal-parts b small k field) ∙ pattern-odd s k t t_small finite ∙ odd-is s q k omega in
+      let (digits, zl, frac) = frac-core s m z (minus (k + z) 149) pm (omega only (dz)) (omega only (dz, t_small)) in
+      (result-pattern t t_small ∙ odd-is s q 125 omega ∙ frac ∙ ap frexp_fraction (sym x-is),
+        ap frexp_exponent x-is ∙ exponent-is s m (minus (k + z) 149) pm ∙ ap (λ n. minus (k + z) 149 +ℤ pos n) digits
+          ∙ exp-normal k z zl)
+
+  -- A subnormal x: the fraction t is shifted left by h, so that it has 24 digits.
+  pub sub-frexp : (h : ℕ) → b % 2 ^ 31 / 2 ^ 23 ≡ 0 → 0 < b % 2 ^ 23 → log2 (b % 2 ^ 23) + h ≡ 23
+      → (of_bits binary32 (bit_or (1056964608 + b % 2 ^ 23 * 2 ^ h % 2 ^ 32 % 2 ^ 23) (bit_and b 2147483648))
+          ≡ frexp_fraction (of_bits binary32 b))
+        × (frexp_exponent (of_bits binary32 b) ≡ neg_ℤ (pos 125) -ℤ pos h)
+  sub-frexp h field some sum =
+      let s = leb (2 ^ 31) b in
+      let t = b % 2 ^ 23 in
+      let t_small : t < 2 ^ 23 = mod-lt b (two-pow-pos 23) in
+      let l = log2 t in
+      let lo1 : 2 ^ l ≤ t = log2_self-le t some in
+      let hi1 : t < 2 ^ suc l = lt-log2_self t in
+      let el : 2 ^ l * 2 ^ h ≡ 2 ^ 23 = sym (pow-add 2 l h) ∙ ap (λ n. 2 ^ n) sum in
+      let s24 : suc l + h ≡ 24 = omega only (sum) in
+      let el1 : 2 ^ suc l * 2 ^ h ≡ 2 ^ 24 = sym (pow-add 2 (suc l) h) ∙ ap (λ n. 2 ^ n) s24 in
+      let q = t * 2 ^ h in
+      let qlo : 2 ^ 23 ≤ q = omega only (mul-le-mul_right (2 ^ h) lo1, el) in
+      let qhi : q < 2 ^ 24 = omega only (lt-mul hi1, el1) in
+      let wrap : q % 2 ^ 32 ≡ q = mod-eq_of_lt (omega only (qhi)) in
+      let frac : q % 2 ^ 23 ≡ q - 2 ^ 23 = omega only (qlo, qhi) in
+      let z = count_trailing_zeros 24 t in
+      let m = t / 2 ^ z in
+      let dz : m * 2 ^ z ≡ t = zeros_divide 24 t in
+      let modd : m % 2 ≡ 1 = odd_after_zeros 24 t some (omega only (t_small)) in
+      let pm : 0 < m = pos-of-mul m (2 ^ z) t dz some in
+      let qm : q ≡ m * 2 ^ (z + h) = ap (λ n. n * 2 ^ h) (sym dz) ∙ mul_assoc m (2 ^ z) (2 ^ h) ∙ ap (λ n. m * n) (sym (pow-add 2 z h)) in
+      let one : 1 * 2 ^ (z + h) ≤ m * 2 ^ (z + h) = mul-le-mul_right (2 ^ (z + h)) (omega only (pm)) in
+      let zh : z + h < 24 = lt_of_pow-lt (z + h) 24 (omega only (one, qm, qhi)) in
+      let z2 : count_trailing_zeros 24 q ≡ z + h = ap (count_trailing_zeros 24) qm ∙ zeros_of_shifted 24 m (z + h) modd zh in
+      let back : q / 2 ^ (z + h) ≡ m = ap (λ n. n / 2 ^ (z + h)) qm ∙ mul-div_left m (two-pow-pos (z + h)) in
+      let pieces = parts b small in
+      let low : b % 2 ^ 31 % 2 ^ 23 ≡ b % 2 ^ 23 = hid-mod binary32 b in
+      let fields : of_bits binary32 b ≡ odd 24 s t 0 149 =
+        of_bits-fields binary32 b ∙ ap (λ n. of_fields binary32 s n t) field in
+      let x-is : of_bits binary32 b ≡ fin s m (minus (0 + z) 149) = fields ∙ odd-is s t 0 some in
+      let unq : 2 ^ 23 + q % 2 ^ 23 ≡ q = omega only (frac, qlo) in
+      let r-is : of_bits binary32 (bit_or (1056964608 + q % 2 ^ 32 % 2 ^ 23) (bit_and b 2147483648))
+          ≡ fin s m (minus (125 + (z + h)) 149) =
+        ap (λ n. of_bits binary32 (bit_or (1056964608 + n % 2 ^ 23) (bit_and b 2147483648))) wrap
+          ∙ result-pattern (q % 2 ^ 23) (mod-lt q (two-pow-pos 23))
+          ∙ ap (λ n. odd 24 s n 125 149) unq
+          ∙ odd-is s q 125 (omega only (qlo))
+          ∙ ap (λ n. fin s (q / 2 ^ n) (minus (125 + n) 149)) z2 ∙ ap (λ n. fin s n (minus (125 + (z + h)) 149)) back in
+      let (digits, zl, fr) = frac-core s m (z + h) (minus (0 + z) 149) pm (omega only (qm, qlo)) (omega only (qm, qhi)) in
+      (r-is ∙ fr ∙ ap frexp_fraction (sym x-is),
+        ap frexp_exponent x-is ∙ exponent-is s m (minus (0 + z) 149) pm ∙ ap (λ n. minus (0 + z) 149 +ℤ pos n) digits
+          ∙ exp-sub z h zl)
+    where
+      lt-mul : b % 2 ^ 23 < 2 ^ suc (log2 (b % 2 ^ 23)) → b % 2 ^ 23 * 2 ^ h < 2 ^ suc (log2 (b % 2 ^ 23)) * 2 ^ h
+      lt-mul lt = mul-lt-mul_of_pos_right lt (two-pow-pos h)
+
+pub shift-sum : (t z : ℕ) → 0 < t → t < 2 ^ 23 → log2 t + 1 + z ≡ 32 → log2 t + (z - 8) ≡ 23
+shift-sum t z some below width =
+    let lo : 2 ^ log2 t ≤ t = log2_self-le t some in
+    let l : log2 t < 23 = lt_of_pow-lt (log2 t) 23 (omega only (lo, below)) in
+    omega only (width, l)
+
+-- What every goal starts from.
+mod _ (b : ℕ) (small : b < 2 ^ 32) (x : Float) (back : of_bits binary32 b ≡ x) where
+  pub low-zero : b % 2 ^ 31 / 2 ^ 23 ≡ 0 → b % 2 ^ 23 ≡ 0 → b % 2 ^ 31 ≡ 0
+  low-zero field t =
+      let split : 2 ^ 23 * (b % 2 ^ 31 / 2 ^ 23) + b % 2 ^ 31 % 2 ^ 23 ≡ b % 2 ^ 31 = div-add-mod (b % 2 ^ 31) (2 ^ 23) in
+      omega only (split, hid-mod binary32 b, field, t)
+
+pub parts-frexpf-returns-then-field-eq255 {𝓁} : parts-frexpf-returns-then-field-eq255-goal {𝓁}
+parts-frexpf-returns-then-field-eq255 known =
+  let b = known.to_bits-ix.result in
+  let x = known.args.x in
+  let back : of_bits binary32 b ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary32 x known.ranges.x.0) in
+  let field : known.field.result ≡ b % 2 ^ 31 / 2 ^ 23 = known.field.is ∙ field-is b in
+  let own = ones-own b known.to_bits-ix.range (omega only (field, known.if-field-eq255.is)) in
+  ap canonicalize (sym (ap frexp_fraction (sym back) ∙ own.0 ∙ back))
+
+pub parts-frexpf-returns-then-field-eq255-clause-unnamed-2 {𝓁} : parts-frexpf-returns-then-field-eq255-clause-unnamed-2-goal {𝓁}
+parts-frexpf-returns-then-field-eq255-clause-unnamed-2 known =
+  let b = known.to_bits-ix.result in
+  let x = known.args.x in
+  let back : of_bits binary32 b ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary32 x known.ranges.x.0) in
+  let field : known.field.result ≡ b % 2 ^ 31 / 2 ^ 23 = known.field.is ∙ field-is b in
+  let own = ones-own b known.to_bits-ix.range (omega only (field, known.if-field-eq255.is)) in
+  sym (ap frexp_exponent (sym back) ∙ own.1)
+
+pub parts-frexpf-returns-then-t-eq0 {𝓁} : parts-frexpf-returns-then-t-eq0-goal {𝓁}
+parts-frexpf-returns-then-t-eq0 known =
+  let b = known.to_bits-ix.result in
+  let x = known.args.x in
+  let small = known.to_bits-ix.range in
+  let back : of_bits binary32 b ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary32 x known.ranges.x.0) in
+  let field : known.field.result ≡ b % 2 ^ 31 / 2 ^ 23 = known.field.is ∙ field-is b in
+  let t : b % 2 ^ 23 ≡ 0 = sym (low-mask 23 b) ∙ sym known.t.is ∙ known.if-t-eq0.is in
+  let own = zero-own b small (low-zero b small x back (omega only (field, known.if-field-eq0.is)) t) in
+  ap canonicalize (sym (ap frexp_fraction (sym back) ∙ own.0 ∙ back))
+
+pub parts-frexpf-returns-then-t-eq0-clause-unnamed-2 {𝓁} : parts-frexpf-returns-then-t-eq0-clause-unnamed-2-goal {𝓁}
+parts-frexpf-returns-then-t-eq0-clause-unnamed-2 known =
+  let b = known.to_bits-ix.result in
+  let x = known.args.x in
+  let small = known.to_bits-ix.range in
+  let back : of_bits binary32 b ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary32 x known.ranges.x.0) in
+  let field : known.field.result ≡ b % 2 ^ 31 / 2 ^ 23 = known.field.is ∙ field-is b in
+  let t : b % 2 ^ 23 ≡ 0 = sym (low-mask 23 b) ∙ sym known.t.is ∙ known.if-t-eq0.is in
+  let own = zero-own b small (low-zero b small x back (omega only (field, known.if-field-eq0.is)) t) in
+  sym (ap frexp_exponent (sym back) ∙ own.1)
+
+pub parts-frexpf-overflow_sub-shift {𝓁} : parts-frexpf-overflow_sub-shift-goal {𝓁}
+parts-frexpf-overflow_sub-shift known =
+  let b = known.to_bits-ix.result in
+  let t : known.t.result ≡ b % 2 ^ 23 = known.t.is ∙ low-mask 23 b in
+  let some : 0 < known.t.result = omega only (known.if-t-eq0.is) in
+  let width = known.leading_zeros.ensures.value.above_one some in
+  let lo : 2 ^ log2 known.t.result ≤ known.t.result = log2_self-le known.t.result some in
+  let below : known.t.result < 2 ^ 23 = omega only (t, mod-lt b (two-pow-pos 23)) in
+  let l : log2 known.t.result < 23 = lt_of_pow-lt (log2 known.t.result) 23 (omega only (lo, below)) in
+  omega only (width, l)
+
+pub parts-frexpf-returns-then-field-eq0 {𝓁} : parts-frexpf-returns-then-field-eq0-goal {𝓁}
+parts-frexpf-returns-then-field-eq0 known =
+  let b = known.to_bits-ix.result in
+  let x = known.args.x in
+  let small = known.to_bits-ix.range in
+  let back : of_bits binary32 b ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary32 x known.ranges.x.0) in
+  let field : known.field.result ≡ b % 2 ^ 31 / 2 ^ 23 = known.field.is ∙ field-is b in
+  let t : known.t.result ≡ b % 2 ^ 23 = known.t.is ∙ low-mask 23 b in
+  let some : 0 < b % 2 ^ 23 = omega only (t, known.if-t-eq0.is) in
+  let width = known.leading_zeros.ensures.value.above_one (omega only (t, some)) in
+  let h = known.shift.result in
+  let sum : log2 (b % 2 ^ 23) + h ≡ 23 =
+    ap (λ n. log2 n + h) (sym t) ∙ ap (λ n. log2 known.t.result + n) known.shift.is
+      ∙ shift-sum known.t.result known.leading_zeros.result (omega only (t, some)) (omega only (t, mod-lt b (two-pow-pos 23))) width in
+  let m-is : known.m.result ≡ b % 2 ^ 23 * 2 ^ h % 2 ^ 32 % 2 ^ 23 =
+    known.m.is ∙ low-mask 23 _ ∙ ap (λ n. n * 2 ^ h % 2 ^ 32 % 2 ^ 23) t in
+  let r = sub-frexp b small h (omega only (field, known.if-field-eq0.is)) some sum in
+  ap canonicalize (known.from_bits.ensures.value
+    ∙ ap (λ n. of_bits binary32 (bit_or (1056964608 + n) (bit_and b 2147483648))) m-is ∙ r.0
+    ∙ ap frexp_fraction back)
+
+pub parts-frexpf-returns-then-field-eq0-clause-unnamed-2 {𝓁} : parts-frexpf-returns-then-field-eq0-clause-unnamed-2-goal {𝓁}
+parts-frexpf-returns-then-field-eq0-clause-unnamed-2 known =
+  let b = known.to_bits-ix.result in
+  let x = known.args.x in
+  let small = known.to_bits-ix.range in
+  let back : of_bits binary32 b ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary32 x known.ranges.x.0) in
+  let field : known.field.result ≡ b % 2 ^ 31 / 2 ^ 23 = known.field.is ∙ field-is b in
+  let t : known.t.result ≡ b % 2 ^ 23 = known.t.is ∙ low-mask 23 b in
+  let some : 0 < b % 2 ^ 23 = omega only (t, known.if-t-eq0.is) in
+  let width = known.leading_zeros.ensures.value.above_one (omega only (t, some)) in
+  let h = known.shift.result in
+  let sum : log2 (b % 2 ^ 23) + h ≡ 23 =
+    ap (λ n. log2 n + h) (sym t) ∙ ap (λ n. log2 known.t.result + n) known.shift.is
+      ∙ shift-sum known.t.result known.leading_zeros.result (omega only (t, some)) (omega only (t, mod-lt b (two-pow-pos 23))) width in
+  let r = sub-frexp b small h (omega only (field, known.if-field-eq0.is)) some sum in
+  sym (ap frexp_exponent (sym back) ∙ r.1)
+
+pub parts-frexpf-returns {𝓁} : parts-frexpf-returns-goal {𝓁}
+parts-frexpf-returns known =
+  let b = known.to_bits-ix.result in
+  let x = known.args.x in
+  let small = known.to_bits-ix.range in
+  let back : of_bits binary32 b ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary32 x known.ranges.x.0) in
+  let field : known.field.result ≡ b % 2 ^ 31 / 2 ^ 23 = known.field.is ∙ field-is b in
+  let k = b % 2 ^ 31 / 2 ^ 23 - 1 in
+  let field2 : b % 2 ^ 31 / 2 ^ 23 ≡ suc k = omega only (field, known.if-field-eq0.is) in
+  let below : b % 2 ^ 31 / 2 ^ 23 < 256 = omega only (mod-lt b (two-pow-pos 31)) in
+  let finite : suc k < 255 = omega only (field, field2, below, known.if-field-eq255.is) in
+  let m-is : known.m.result ≡ b % 2 ^ 23 = known.m.is ∙ low-mask 23 b in
+  let r = normal-frexp b small k field2 finite in
+  ap canonicalize (known.from_bits-2.ensures.value
+    ∙ ap (λ n. of_bits binary32 (bit_or (1056964608 + n) (bit_and b 2147483648))) m-is ∙ r.0
+    ∙ ap frexp_fraction back)
+
+pub parts-frexpf-returns-clause-unnamed-2 {𝓁} : parts-frexpf-returns-clause-unnamed-2-goal {𝓁}
+parts-frexpf-returns-clause-unnamed-2 known =
+  let b = known.to_bits-ix.result in
+  let x = known.args.x in
+  let small = known.to_bits-ix.range in
+  let back : of_bits binary32 b ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary32 x known.ranges.x.0) in
+  let field : known.field.result ≡ b % 2 ^ 31 / 2 ^ 23 = known.field.is ∙ field-is b in
+  let k = b % 2 ^ 31 / 2 ^ 23 - 1 in
+  let field2 : b % 2 ^ 31 / 2 ^ 23 ≡ suc k = omega only (field, known.if-field-eq0.is) in
+  let below : b % 2 ^ 31 / 2 ^ 23 < 256 = omega only (mod-lt b (two-pow-pos 31)) in
+  let finite : suc k < 255 = omega only (field, field2, below, known.if-field-eq255.is) in
+  let r = normal-frexp b small k field2 finite in
+  let fk : known.field.result ≡ suc k = field ∙ field2 in
+  ap (λ n. pos n -ℤ pos 126) fk ∙ sym (ap frexp_exponent (sym back) ∙ r.1)

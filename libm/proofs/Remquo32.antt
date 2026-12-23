@@ -1,0 +1,1563 @@
+-- Copyright 2026 The libm-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The answers for remquof: remainder's, and the low bits of the quotient that the loop keeps.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Remquo32 ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use log2, suc, zero
+from Rattle.libm.crate.needs use
+    remainders-reduce_quof-loop-i-init-goal, remainders-reduce_quof-loop-i-preserved-goal,
+    remainders-remquof-overflow_add-bits-goal, remainders-remquof-overflow_add-result-goal,
+    remainders-remquof-overflow_sub-room-goal, remainders-remquof-returns-clause-unnamed-2-goal,
+    remainders-remquof-returns-goal, remainders-remquof-returns-then-ex-ey-clause-unnamed-2-goal,
+    remainders-remquof-returns-then-ex-ey-goal, remainders-remquof-returns-then-mag-eq0-clause-unnamed-2-goal,
+    remainders-remquof-returns-then-mag-eq0-goal,
+    remainders-remquof-returns-then-ux-eq2139095040-clause-unnamed-2-goal,
+    remainders-remquof-returns-then-ux-eq2139095040-goal,
+    remainders-remquof-returns-then-ux-gt2139095040-clause-unnamed-2-goal,
+    remainders-remquof-returns-then-ux-gt2139095040-goal,
+    remainders-remquof-returns-then-uy-eq0-clause-unnamed-2-goal, remainders-remquof-returns-then-uy-eq0-goal,
+    remainders-remquof-returns-then-uy-eq2139095040-clause-unnamed-2-goal,
+    remainders-remquof-returns-then-uy-eq2139095040-goal,
+    remainders-remquof-returns-then-uy-gt2139095040-clause-unnamed-2-goal,
+    remainders-remquof-returns-then-uy-gt2139095040-goal
+from Rattle.libm.crate.proofs.Fields use low-mask
+from Rattle.libm.crate.proofs.Fmod32 use
+    by-sign, canon-odd, cond-le, fin-odd, hx-is, hy-is, inf-of, mul-mod-mul, nan-of, odd-fin, repack, sig, sig-below,
+    sig-normal, sig-pos, sign-bits, x-canon, x-fits, zero-of
+from Rattle.libm.crate.proofs.Remainder32 use halves, pow-split, rmd-inf, rmd-is, rmd-nan, rmd-zero, split2, sub-mul, xor-sign
+from Rattle.libm.crate.proofs.Ties use closest-eq, closest-gt, closest-lt, closest-scale, even-zero
+from Rattle.libm.specs use quotient, remainder, signed
+from RattleGenerated.Prelude use Bool, bit_and, bit_xor, cond, false, pos, true, ℕ, ℤ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≡◌, ◌≤◌
+from RattleGenerated.Prelude use inl, inr, ◌⊎◌
+from RattleIeee.Arithmetic use closest
+from RattleIeee.Bits use of_bits
+from RattleIeee.Float use Float, binary32, canonical_nan, canonicalize, down, fin, inf, nan, up
+from RattleIeee.Round use odd, round
+from RattleSep.Proofs.Floats use same_quotient
+from RattleSep.Proofs.Ieee.Bits use of_bits-fits, of_bits-to_bits
+from RattleSep.Proofs.Ieee.Class use fits
+from RattleSep.Proofs.Ieee.Exact use HasValue, odd_sign
+from RattleSep.Proofs.Ieee.Fits use down_pos, up_pos
+from RattleSep.Proofs.Ieee.Numbers use lt_of_pow-lt
+from RattleTriples.Tests use T
+from native.Bits use log2_self-le, lt-log2_self, two-pow-pos
+from native.Bool use eqb, eqb-eq-false_iff, leb, leb-eq-false_iff, leb-eq-true_iff, ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from native.Nat use
+    div-add-mod, div-eq_of_lt, eq_of_mul-eq-mul_right, mod-eq_of_lt, mod-lt, mul-add-mod_self_left, mul-le-mul_left,
+    mul-lt-mul_of_pos_right, mul-one, mul-pos, mul_assoc, pow-add, pow-le-pow_right, pow-suc
+from std.Bool use not, true≢false
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+-- ---- The quotient
+
+pub quo-nan : (x : Float) (a q : Bool) (p : ℕ) → quotient x (nan a q p) ≡ pos 0
+quo-nan (nan _ _ _) a q p = refl
+quo-nan (inf _) a q p = refl
+quo-nan (fin _ _ _) a q p = refl
+
+pub quo-zero : (s : Bool) (q k : ℕ) (t : Bool) → quotient (odd 24 s q k 149) (fin t 0 (pos 0)) ≡ pos 0
+quo-zero s q k t = let (m, e, is) = odd-fin s q k in ap (λ z. quotient z (fin t 0 (pos 0))) is
+
+pub quo-inf : (s : Bool) (q k : ℕ) (t : Bool) → quotient (odd 24 s q k 149) (inf t) ≡ pos 0
+quo-inf s q k t = let (m, e, is) = odd-fin s q k in ap (λ z. quotient z (inf t)) is
+
+pub signed-zero : (b : Bool) → signed b 0 ≡ pos 0
+signed-zero true = refl
+signed-zero false = refl
+
+pub sign-same : (s t : Bool) → cond s (2 ^ 31) 0 ≡ cond t (2 ^ 31) 0 → cond s (not t) t ≡ false
+sign-same true true h = refl
+sign-same true false h = let h2 : 2 ^ 31 ≡ 0 = h in absurd (omega only (h2))
+sign-same false true h = let h2 : 0 ≡ 2 ^ 31 = h in absurd (omega only (h2))
+sign-same false false h = refl
+
+pub sign-apart : (s t : Bool) → ¬ (cond s (2 ^ 31) 0 ≡ cond t (2 ^ 31) 0) → cond s (not t) t ≡ true
+sign-apart true true n = absurd (n refl)
+sign-apart true false n = refl
+sign-apart false true n = refl
+sign-apart false false n = absurd (n refl)
+
+pub quo-is : (x y : Float) (s t : Bool) (a b : ℕ) → 0 < b → HasValue x s a (2 ^ 149) → HasValue y t b (2 ^ 149)
+    → quotient x y ≡ signed (cond s (not t) t) (closest a b % 2 ^ 31)
+quo-is (nan _ _ _) y s t a b pb hx hy = absurd hx
+quo-is (inf _) y s t a b pb hx hy = absurd hx
+quo-is (fin _ m e) (nan _ _ _) s t a b pb hx hy = absurd hy
+quo-is (fin _ m e) (inf _) s t a b pb hx hy = absurd hy
+quo-is (fin u m e) (fin w n d) s t a b pb (sx, hx) (sy, hy) =
+    let L = 2 ^ 149 in
+    let pl : 0 < L = two-pow-pos 149 in
+    let n-pos : 0 < n = pos-of n (up d * L) (b * down d) (omega only (hy)) (mul-pos pb (down_pos d)) in
+    let nz : eqb n 0 ≡ false = (eqb-eq-false_iff n 0).1 λ z. omega only (z, n-pos) in
+    let B = down e * down d in
+    let P = m * up e * down d in
+    let Q = n * up d * down e in
+    let pq : 0 < Q = mul-pos (mul-pos n-pos (up_pos d)) (down_pos e) in
+    let ep : P * L ≡ a * B = omega only (ap (λ k. k * down d) hx) in
+    let eq : Q * L ≡ b * B = omega only (ap (λ k. k * down e) hy) in
+    let crossed : P * b ≡ a * Q =
+      eq_of_mul-eq-mul_right L pl (P * b) (a * Q) (omega only (ap (λ k. k * b) ep, ap (λ k. a * k) eq)) in
+    let near : closest P Q ≡ closest a b = closest-scale P Q a b pq pb crossed in
+    let step : quotient (fin u m e) (fin w n d) ≡ cond (eqb n 0) (pos 0) (signed (cond u (not w) w) (closest P Q % 2 ^ 31)) =
+      refl in
+    step ∙ ap (λ k. cond k (pos 0) (signed (cond u (not w) w) (closest P Q % 2 ^ 31))) nz
+      ∙ ap (λ k. signed (cond u (not w) w) (k % 2 ^ 31)) near
+      ∙ ap (λ v. signed (cond v (not w) w) (closest a b % 2 ^ 31)) sx
+      ∙ ap (λ v. signed (cond s (not v) v) (closest a b % 2 ^ 31)) sy
+  where
+    pos-of : (n k v : ℕ) → n * k ≡ v → 0 < v → 0 < n
+    pos-of zero k v e p = absurd (omega only (e, p))
+    pos-of (suc n) k v e p = omega only
+
+pub divmod-is : (a y k r : ℕ) → 0 < y → a ≡ y * k + r → r < y → (a / y ≡ k) × (a % y ≡ r)
+divmod-is a y k r py e lt =
+    let m : a % y ≡ r = ap (λ v. v % y) e ∙ mul-add-mod_self_left y k r ∙ mod-eq_of_lt lt in
+    let d : y * (a / y) + a % y ≡ a = div-add-mod a y in
+    let e2 : a / y * y ≡ k * y = omega only (d, e, m) in
+    (eq_of_mul-eq-mul_right y py (a / y) k e2, m)
+
+pub dbl : (c y : ℕ) → 0 < y
+    → ((y ≤ c % y * 2) × (c * 2 / y ≡ 2 * (c / y) + 1) × (c * 2 % y ≡ c % y * 2 - y))
+      ⊎ ((c % y * 2 < y) × (c * 2 / y ≡ 2 * (c / y)) × (c * 2 % y ≡ c % y * 2))
+dbl c y py =
+    let d : y * (c / y) + c % y ≡ c = div-add-mod c y in
+    let lt = mod-lt c py in
+    let cases : (y ≤ c % y * 2) ⊎ (c % y * 2 < y) = omega only in
+    elim cases [
+      | inl ge ↦
+          let (a, b) = divmod-is (c * 2) y (2 * (c / y) + 1) (c % y * 2 - y) py (omega only (d, ge)) (omega only (lt, ge)) in
+          inl (ge, a, b)
+      | inr l ↦
+          let (a, b) = divmod-is (c * 2) y (2 * (c / y)) (c % y * 2) py (omega only (d)) l in
+          inr (l, a, b)
+    ]
+
+pub bool-val : (b : Bool) (p : ℕ) → (b ≡ true → p ≡ 1) → (b ≡ false → p ≡ 0) → p ≡ cond b 1 0
+bool-val true p h1 h0 = h1 refl
+bool-val false p h1 h0 = h0 refl
+
+pub parity : (W D tw : ℕ) (odd : Bool) → 0 < D → tw ≡ W % (2 * D) → odd ≡ leb D tw
+    → W / D ≡ 2 * (W / (2 * D)) + cond odd 1 0
+parity W D tw odd pd tw-is odd-is =
+    let G = W / (2 * D) in
+    let p = W / D % 2 in
+    let r = W % D in
+    let sp : W % (2 * D) ≡ p * D + r = split2 W D pd in
+    let d2 : 2 * D * G + W % (2 * D) ≡ W = div-add-mod W (2 * D) in
+    let pr : r < D = mod-lt W pd in
+    let pc : (p ≡ 0) ⊎ (p ≡ 1) = omega only in
+    let o1 : odd ≡ true → p ≡ 1 = λ a.
+      let le : D ≤ tw = (leb-eq-true_iff D tw).0 (sym odd-is ∙ a) in
+      elim pc [ | inl z ↦ absurd (omega only (tw-is, sp, ap (λ k. k * D) z, le, pr)) | inr o ↦ o ] in
+    let o0 : odd ≡ false → p ≡ 0 = λ a.
+      let lt : tw < D = (leb-eq-false_iff D tw).0 (sym odd-is ∙ a) in
+      elim pc [ | inl z ↦ z | inr o ↦ absurd (omega only (tw-is, sp, ap (λ k. k * D) o, lt)) ] in
+    let main : W / D ≡ 2 * G + p = (divmod-is W D (2 * G + p) r pd (omega only (d2, sp)) pr).0 in
+    main ∙ ap (λ k. 2 * G + k) (bool-val odd p o1 o0)
+
+pub aux : (q k : ℕ) (up : Bool) → k ≤ 1 → ltb q (q + k) ≡ up → q + k ≡ q + cond up 1 0
+aux q k true kb h = let lt : q < q + k = (ltb-eq-true_iff q (q + k)).0 h in let g : q + k ≡ q + 1 = omega only (lt, kb) in g
+aux q k false kb h = let ge : q + k ≤ q = (ltb-eq-false_iff q (q + k)).0 h in let g : q + k ≡ q + 0 = omega only (ge) in g
+
+pub closest-up : (W D : ℕ) (up : Bool) → 0 < D → ltb (W / D) (closest W D) ≡ up → closest W D ≡ W / D + cond up 1 0
+closest-up W D up pd cmp =
+    let q = W / D in
+    let sides : (W % D * 2 < D) ⊎ ((W % D * 2 ≡ D) ⊎ (D < W % D * 2)) = omega only in
+    let near : (k : ℕ) × (closest W D ≡ q + k) × (k ≤ 1) =
+      elim sides [
+        | inl lt ↦ let z : q ≡ q + 0 = omega only in (0, closest-lt W D lt ∙ z, omega only)
+        | inr more ↦
+            elim more [
+              | inl eq ↦ (q % 2, closest-eq W D eq, omega only)
+              | inr gt ↦ let z : suc q ≡ q + 1 = omega only in (1, closest-gt W D gt ∙ z, omega only)
+            ]
+      ] in
+    let (k, cl, kb) = near in
+    cl ∙ aux q k up kb (ap (λ c. ltb q c) (sym cl) ∙ cmp)
+
+-- ---- The goals
+
+pub remainders-reduce_quof-loop-i-init {𝓁} : remainders-reduce_quof-loop-i-init-goal {𝓁}
+remainders-reduce_quof-loop-i-init known =
+  let x0 = known.args.x0 in
+  let y = known.args.y in
+  let one : x0 * 2 ^ 0 ≡ x0 = mul-one x0 in
+  (known.x.is ∙ ap (λ k. k % y) (sym one), known.q.is ∙ low-mask 32 (x0 / y) ∙ ap (λ k. k / y % 2 ^ 32) (sym one))
+
+pub remainders-reduce_quof-loop-i-preserved {𝓁} : remainders-reduce_quof-loop-i-preserved-goal {𝓁}
+remainders-reduce_quof-loop-i-preserved known =
+  let y = known.args.y in
+  let py = known.requires.unnamed-1 in
+  let i = known.loop-i.i in
+  let c = known.args.x0 * 2 ^ i in
+  let inv = known.loop-i.invariant in
+  let x = known.loop-i.x in
+  let q = known.loop-i.q in
+  let x2-is : known.x-2.result ≡ x * 2 = omega only (known.x-2.is, inv.0, mod-lt c py, known.requires.unnamed-2) in
+  let q2-is : known.q-2.result ≡ q * 2 % 2 ^ 32 = omega only (known.q-2.is) in
+  let next : (i + 1) % 2 ^ 32 ≡ suc i = omega only (known.loop-i-test.is, known.ranges.e) in
+  let pow : c * 2 ≡ known.args.x0 * 2 ^ suc i =
+    mul_assoc known.args.x0 (2 ^ i) 2 ∙ ap (λ n. known.args.x0 * n) (sym (pow-suc 2 i)) in
+  let back : known.args.x0 * 2 ^ ((i + 1) % 2 ^ 32) ≡ c * 2 = ap (λ n. known.args.x0 * 2 ^ n) next ∙ sym pow in
+  let both : (known.if-x-y.x ≡ c * 2 % y) × (known.if-x-y.q ≡ c * 2 / y % 2 ^ 32) =
+    elim known.if-x-y.branch [
+      | inl way ↦
+          elim (dbl c y py) [
+            | inl h ↦
+                (omega only (way.x-is, way.x-3.is, x2-is, inv.0, h.2),
+                  omega only (way.q-is, way.q-3.is, q2-is, inv.1, h.1))
+            | inr h ↦ absurd (omega only (way.if-x-y.is, x2-is, inv.0, h.0))
+          ]
+      | inr way ↦
+          elim (dbl c y py) [
+            | inl h ↦ absurd (omega only (way.if-x-y.is, x2-is, inv.0, h.0))
+            | inr h ↦ (omega only (way.x-is, x2-is, inv.0, h.2), omega only (way.q-is, q2-is, inv.1, h.1))
+          ]
+    ] in
+  (both.0 ∙ ap (λ k. k % y) (sym back), both.1 ∙ ap (λ k. k / y % 2 ^ 32) (sym back))
+
+pub remainders-remquof-returns-then-ux-gt2139095040 {𝓁} : remainders-remquof-returns-then-ux-gt2139095040-goal {𝓁}
+remainders-remquof-returns-then-ux-gt2139095040 known =
+  let bx = known.to_bits-ix.result in
+  let x = known.args.x in
+  let y = known.args.y in
+  let back-x : of_bits binary32 bx ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary32 x known.ranges.x.0) in
+  let ux-is : known.ux.result ≡ bx % 2 ^ 31 = known.ux.is ∙ low-mask 31 bx in
+  let (a, q, p, xn) = nan-of bx known.to_bits-ix.range (omega only (ux-is, known.if-ux-gt2139095040.is)) in
+  let xe : x ≡ nan a q p = sym back-x ∙ xn in
+  ap canonicalize xe ∙ sym (ap (λ z. remainder binary32 z y) xe)
+
+pub remainders-remquof-returns-then-uy-gt2139095040 {𝓁} : remainders-remquof-returns-then-uy-gt2139095040-goal {𝓁}
+remainders-remquof-returns-then-uy-gt2139095040 known =
+  let x = known.args.x in
+  let y = known.args.y in
+  let by = known.to_bits-iy.result in
+  let back-y : of_bits binary32 by ≡ y = rw known.to_bits-iy.ensures.value (of_bits-to_bits binary32 y known.ranges.y.0) in
+  let uy-is : known.uy.result ≡ by % 2 ^ 31 = known.uy.is ∙ low-mask 31 by in
+  let (a, q, p, yn) = nan-of by known.to_bits-iy.range (omega only (uy-is, known.if-uy-gt2139095040.is)) in
+  let ye : y ≡ nan a q p = sym back-y ∙ yn in
+  ap canonicalize ye ∙ sym (rmd-nan x a q p) ∙ ap (remainder binary32 x) (sym ye)
+
+pub remainders-remquof-returns-then-ux-eq2139095040 {𝓁} : remainders-remquof-returns-then-ux-eq2139095040-goal {𝓁}
+remainders-remquof-returns-then-ux-eq2139095040 known =
+  let bx = known.to_bits-ix.result in
+  let x = known.args.x in
+  let y = known.args.y in
+  let back-x : of_bits binary32 bx ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary32 x known.ranges.x.0) in
+  let ux-is : known.ux.result ≡ bx % 2 ^ 31 = known.ux.is ∙ low-mask 31 bx in
+  let xe : x ≡ inf (leb (2 ^ 31) bx) =
+    sym back-x ∙ inf-of bx known.to_bits-ix.range (sym ux-is ∙ known.if-ux-eq2139095040.is) in
+  let made : canonicalize (of_bits binary32 2143289344) ≡ canonical_nan = refl in
+  ap canonicalize known.from_bits.ensures.value ∙ made ∙ sym (ap (λ z. remainder binary32 z y) xe)
+
+pub remainders-remquof-returns-then-uy-eq0 {𝓁} : remainders-remquof-returns-then-uy-eq0-goal {𝓁}
+remainders-remquof-returns-then-uy-eq0 known =
+  let bx = known.to_bits-ix.result in
+  let x = known.args.x in
+  let y = known.args.y in
+  let back-x : of_bits binary32 bx ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary32 x known.ranges.x.0) in
+  let ux-is : known.ux.result ≡ bx % 2 ^ 31 = known.ux.is ∙ low-mask 31 bx in
+  let by = known.to_bits-iy.result in
+  let back-y : of_bits binary32 by ≡ y = rw known.to_bits-iy.ensures.value (of_bits-to_bits binary32 y known.ranges.y.0) in
+  let uy-is : known.uy.result ≡ by % 2 ^ 31 = known.uy.is ∙ low-mask 31 by in
+  let fx : bx % 2 ^ 31 < 2139095040 =
+    omega only (ux-is, known.if-ux-gt2139095040.is, known.if-ux-eq2139095040.is) in
+  let o = odd 24 (leb (2 ^ 31) bx) (sig (bx % 2 ^ 31)) (bx % 2 ^ 31 / 2 ^ 23 - 1) 149 in
+  let xo : x ≡ o = sym back-x ∙ fin-odd bx known.to_bits-ix.range fx in
+  let ye : y ≡ fin (leb (2 ^ 31) by) 0 (pos 0) =
+    sym back-y ∙ zero-of by known.to_bits-iy.range (sym uy-is ∙ known.if-uy-eq0.is) in
+  let made : canonicalize (of_bits binary32 2143289344) ≡ canonical_nan = refl in
+  ap canonicalize known.from_bits-then-uy-eq0.ensures.value ∙ made
+    ∙ sym (ap (λ z. remainder binary32 z y) xo ∙ ap (remainder binary32 o) ye ∙ rmd-zero _ _ _ _)
+
+pub remainders-remquof-returns-then-uy-eq2139095040 {𝓁} : remainders-remquof-returns-then-uy-eq2139095040-goal {𝓁}
+remainders-remquof-returns-then-uy-eq2139095040 known =
+  let bx = known.to_bits-ix.result in
+  let x = known.args.x in
+  let y = known.args.y in
+  let back-x : of_bits binary32 bx ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary32 x known.ranges.x.0) in
+  let ux-is : known.ux.result ≡ bx % 2 ^ 31 = known.ux.is ∙ low-mask 31 bx in
+  let by = known.to_bits-iy.result in
+  let back-y : of_bits binary32 by ≡ y = rw known.to_bits-iy.ensures.value (of_bits-to_bits binary32 y known.ranges.y.0) in
+  let uy-is : known.uy.result ≡ by % 2 ^ 31 = known.uy.is ∙ low-mask 31 by in
+  let fx : bx % 2 ^ 31 < 2139095040 =
+    omega only (ux-is, known.if-ux-gt2139095040.is, known.if-ux-eq2139095040.is) in
+  let o = odd 24 (leb (2 ^ 31) bx) (sig (bx % 2 ^ 31)) (bx % 2 ^ 31 / 2 ^ 23 - 1) 149 in
+  let xo : x ≡ o = sym back-x ∙ fin-odd bx known.to_bits-ix.range fx in
+  let ye : y ≡ inf (leb (2 ^ 31) by) =
+    sym back-y ∙ inf-of by known.to_bits-iy.range (sym uy-is ∙ known.if-uy-eq2139095040.is) in
+  ap canonicalize xo ∙ canon-odd _ _ _ ∙ sym (ap (λ z. remainder binary32 z y) xo ∙ ap (remainder binary32 o) ye ∙ rmd-inf _ _ _ _)
+
+pub remainders-remquof-returns-then-ex-ey {𝓁} : remainders-remquof-returns-then-ex-ey-goal {𝓁}
+remainders-remquof-returns-then-ex-ey known =
+  let bx = known.to_bits-ix.result in
+  let x = known.args.x in
+  let y = known.args.y in
+  let back-x : of_bits binary32 bx ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary32 x known.ranges.x.0) in
+  let ux-is : known.ux.result ≡ bx % 2 ^ 31 = known.ux.is ∙ low-mask 31 bx in
+  let by = known.to_bits-iy.result in
+  let back-y : of_bits binary32 by ≡ y = rw known.to_bits-iy.ensures.value (of_bits-to_bits binary32 y known.ranges.y.0) in
+  let uy-is : known.uy.result ≡ by % 2 ^ 31 = known.uy.is ∙ low-mask 31 by in
+  let smx = known.to_bits-ix.range in
+  let smy = known.to_bits-iy.range in
+  let fx : bx % 2 ^ 31 < 2139095040 =
+    omega only (ux-is, known.if-ux-gt2139095040.is, known.if-ux-eq2139095040.is) in
+  let fy : by % 2 ^ 31 < 2139095040 =
+    omega only (uy-is, known.if-uy-gt2139095040.is, known.if-uy-eq2139095040.is) in
+  let py : 0 < by % 2 ^ 31 = omega only (uy-is, known.if-uy-eq0.is) in
+  let num = known.sig_expf-num.result.0 in
+  let div = known.sig_expf-div.result.0 in
+  let ex = known.sig_expf-num.result.1 in
+  let ey = known.sig_expf-div.result.1 in
+  let s = leb (2 ^ 31) bx in
+  let nx = sig (bx % 2 ^ 31) in
+  let ny = sig (by % 2 ^ 31) in
+  let kx = bx % 2 ^ 31 / 2 ^ 23 - 1 in
+  let ky = by % 2 ^ 31 / 2 ^ 23 - 1 in
+  let n-is : num ≡ nx = known.sig_expf-num.ensures.value ∙ ap sig ux-is in
+  let d-is : div ≡ ny = known.sig_expf-div.ensures.value ∙ ap sig uy-is in
+  let x-is : ex ≡ kx = known.sig_expf-num.ensures.unnamed-2 ∙ ap (λ u. u / 2 ^ 23 - 1) ux-is in
+  let y-is : ey ≡ ky = known.sig_expf-div.ensures.unnamed-2 ∙ ap (λ u. u / 2 ^ 23 - 1) uy-is in
+  let A = nx * 2 ^ kx in
+  let B = ny * 2 ^ ky in
+  let pB : 0 < B = mul-pos (sig-pos (by % 2 ^ 31) py) (two-pow-pos ky) in
+  let hx = hx-is bx by smx smy x y back-x back-y fx fy py in
+  let hy = hy-is bx by smx smy x y back-x back-y fx fy py in
+  let lt : kx + 2 ≤ ky = omega only (x-is, y-is, known.if-ex-ey.is) in
+  let normal : 2 ^ 23 ≤ ny = sig-normal (by % 2 ^ 31) (omega only (lt)) in
+  let twice : 2 * A < B =
+    let a1 : nx * 2 ^ kx < 2 ^ 24 * 2 ^ kx = mul-lt-mul_of_pos_right (sig-below (bx % 2 ^ 31)) (two-pow-pos kx) in
+    let sw : 25 + kx ≡ 23 + (kx + 2) = omega only in
+    let b1 : 2 ^ 25 * 2 ^ kx ≡ 2 ^ 23 * 2 ^ (kx + 2) = sym (pow-add 2 25 kx) ∙ ap (λ n. 2 ^ n) sw ∙ pow-add 2 23 (kx + 2) in
+    let c1 : 2 ^ 23 * 2 ^ (kx + 2) ≤ 2 ^ 23 * 2 ^ ky =
+      mul-le-mul_left (2 ^ 23) (pow-le-pow_right {n = 2} omega {i = kx + 2} {j = ky} lt) in
+    let d1 : 2 ^ 23 * 2 ^ ky ≤ ny * 2 ^ ky = native.Nat.mul-le-mul_right (2 ^ ky) normal in
+    omega only (a1, b1, c1, d1) in
+  let below : A < B = omega only (twice) in
+  let c-is : ltb (A / B) (closest A B) ≡ false =
+    ap (λ k. ltb k (closest A B)) (div-eq_of_lt below) ∙ ap (λ k. ltb 0 k) (even-zero A B (omega only (twice)) below) in
+  let v-is : cond false (B - A % B) (A % B) ≡ nx * 2 ^ kx = mod-eq_of_lt below in
+  x-canon bx by smx smy x y back-x back-y fx fy py
+    ∙ sym (rmd-is x y s (leb (2 ^ 31) by) A B false nx kx x pB hx hy c-is v-is (sig-below (bx % 2 ^ 31)) (omega only (fx))
+      (x-fits bx by smx smy x y back-x back-y fx fy py) hx)
+
+pub remainders-remquof-returns-then-mag-eq0 {𝓁} : remainders-remquof-returns-then-mag-eq0-goal {𝓁}
+remainders-remquof-returns-then-mag-eq0 known =
+  let bx = known.to_bits-ix.result in
+  let x = known.args.x in
+  let y = known.args.y in
+  let back-x : of_bits binary32 bx ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary32 x known.ranges.x.0) in
+  let ux-is : known.ux.result ≡ bx % 2 ^ 31 = known.ux.is ∙ low-mask 31 bx in
+  let by = known.to_bits-iy.result in
+  let back-y : of_bits binary32 by ≡ y = rw known.to_bits-iy.ensures.value (of_bits-to_bits binary32 y known.ranges.y.0) in
+  let uy-is : known.uy.result ≡ by % 2 ^ 31 = known.uy.is ∙ low-mask 31 by in
+  let smx = known.to_bits-ix.range in
+  let smy = known.to_bits-iy.range in
+  let fx : bx % 2 ^ 31 < 2139095040 =
+    omega only (ux-is, known.if-ux-gt2139095040.is, known.if-ux-eq2139095040.is) in
+  let fy : by % 2 ^ 31 < 2139095040 =
+    omega only (uy-is, known.if-uy-gt2139095040.is, known.if-uy-eq2139095040.is) in
+  let py : 0 < by % 2 ^ 31 = omega only (uy-is, known.if-uy-eq0.is) in
+  let num = known.sig_expf-num.result.0 in
+  let div = known.sig_expf-div.result.0 in
+  let ex = known.sig_expf-num.result.1 in
+  let ey = known.sig_expf-div.result.1 in
+  let s = leb (2 ^ 31) bx in
+  let nx = sig (bx % 2 ^ 31) in
+  let ny = sig (by % 2 ^ 31) in
+  let kx = bx % 2 ^ 31 / 2 ^ 23 - 1 in
+  let ky = by % 2 ^ 31 / 2 ^ 23 - 1 in
+  let n-is : num ≡ nx = known.sig_expf-num.ensures.value ∙ ap sig ux-is in
+  let d-is : div ≡ ny = known.sig_expf-div.ensures.value ∙ ap sig uy-is in
+  let x-is : ex ≡ kx = known.sig_expf-num.ensures.unnamed-2 ∙ ap (λ u. u / 2 ^ 23 - 1) ux-is in
+  let y-is : ey ≡ ky = known.sig_expf-div.ensures.unnamed-2 ∙ ap (λ u. u / 2 ^ 23 - 1) uy-is in
+  let A = nx * 2 ^ kx in
+  let B = ny * 2 ^ ky in
+  let pB : 0 < B = mul-pos (sig-pos (by % 2 ^ 31) py) (two-pow-pos ky) in
+  let hx = hx-is bx by smx smy x y back-x back-y fx fy py in
+  let hy = hy-is bx by smx smy x y back-x back-y fx fy py in
+  let sx-is : known.sx.result ≡ cond s (2 ^ 31) 0 = known.sx.is ∙ sign-bits bx smx in
+  let D = known.if-ex-ey-2.value-field-0 in
+  let base = known.if-ex-ey-2.value-field-1 in
+  let tw = known.if-ex-ey-2.value-field-2 in
+  let frame : (W : ℕ) × (A ≡ W * 2 ^ base) × (B ≡ D * 2 ^ base) × (tw ≡ W % (2 * D)) × (D < 2 ^ 25) × (0 < D)
+      × (base ≤ 253) × (known.if-ex-ey-2.value-field-3 ≡ W / (2 * D) % 2 ^ 32) =
+    elim known.if-ex-ey-2.branch [
+      | inl way ↦
+          let le : ky ≤ kx = omega only (way.if-ex-ey-2.is, x-is, y-is) in
+          let W = nx * 2 ^ (kx - ky) in
+          let dD : D ≡ ny = way.value-field-0-is ∙ d-is in
+          let bk : base ≡ ky = way.value-field-1-is ∙ y-is in
+          let dlt : D < 2 ^ 24 = omega only (dD, sig-below (by % 2 ^ 31)) in
+          let mod2 : div * 2 ^ 1 % 2 ^ 32 ≡ 2 * D = omega only (dD, d-is, dlt) in
+          (W, pow-split nx kx ky le ∙ ap (λ k. W * 2 ^ k) (sym bk),
+            ap (λ k. k * 2 ^ ky) (sym dD) ∙ ap (λ k. D * 2 ^ k) (sym bk),
+            way.value-field-2-is ∙ way.reduce_quof-t.ensures.value ∙ ap (λ k. k * 2 ^ (ex - ey) % (div * 2 ^ 1 % 2 ^ 32)) n-is
+              ∙ ap (λ k. nx * 2 ^ (k - ey) % (div * 2 ^ 1 % 2 ^ 32)) x-is
+              ∙ ap (λ k. nx * 2 ^ (kx - k) % (div * 2 ^ 1 % 2 ^ 32)) y-is ∙ ap (λ k. W % k) mod2,
+            omega only (dlt), omega only (dD, sig-pos (by % 2 ^ 31) py), omega only (bk, fy),
+            way.value-field-3-is ∙ way.reduce_quof-t.ensures.unnamed-2
+              ∙ ap (λ k. k * 2 ^ (ex - ey) / (div * 2 ^ 1 % 2 ^ 32) % 2 ^ 32) n-is
+              ∙ ap (λ k. nx * 2 ^ (k - ey) / (div * 2 ^ 1 % 2 ^ 32) % 2 ^ 32) x-is
+              ∙ ap (λ k. nx * 2 ^ (kx - k) / (div * 2 ^ 1 % 2 ^ 32) % 2 ^ 32) y-is ∙ ap (λ k. W / k % 2 ^ 32) mod2)
+      | inr way ↦
+          let kyk : ky ≡ suc kx = omega only (way.if-ex-ey-2.is, known.if-ex-ey.is, x-is, y-is) in
+          let normal : 2 ^ 23 ≤ ny = sig-normal (by % 2 ^ 31) (omega only (kyk)) in
+          let dD : D ≡ 2 * ny = way.value-field-0-is ∙ omega only (d-is, sig-below (by % 2 ^ 31)) in
+          let bk : base ≡ kx = way.value-field-1-is ∙ x-is in
+          let t : B ≡ 2 * ny * 2 ^ kx = ap (λ k. ny * 2 ^ k) kyk ∙ ap (λ k. ny * k) (pow-suc 2 kx) ∙ omega only in
+          let small : nx < 2 * D = omega only (dD, normal, sig-below (bx % 2 ^ 31)) in
+          (nx, ap (λ k. nx * 2 ^ k) (sym bk), t ∙ ap (λ k. k * 2 ^ kx) (sym dD) ∙ ap (λ k. D * 2 ^ k) (sym bk),
+            way.value-field-2-is ∙ n-is ∙ sym (mod-eq_of_lt small),
+            omega only (dD, sig-below (by % 2 ^ 31)), omega only (dD, normal), omega only (bk, kyk, fy),
+            way.value-field-3-is ∙ sym (ap (λ k. k % 2 ^ 32) (div-eq_of_lt small)))
+    ] in
+  let (W, a-is, b-is, tw-is, dlt, dpos, ble, hq-is) = frame in
+  let r = known.if-odd.r in
+  let o = known.odd.result in
+  let up = known.after-if-r-b.up in
+  let ow : ((o ≡ true) × (r ≡ tw - D)) ⊎ ((o ≡ false) × (r ≡ tw)) =
+    elim known.if-odd.branch [
+      | inl way ↦ inl (way.if-odd.is, way.r-is ∙ way.r.is)
+      | inr way ↦ inr (way.if-odd.is, way.r-is)
+    ] in
+  let uw : ((up ≡ true) × ((D < r * 2) ⊎ ((r * 2 ≡ D) × (o ≡ true))))
+      ⊎ ((up ≡ false) × (r * 2 ≤ D) × ((¬ (r * 2 ≡ D)) ⊎ (o ≡ false))) =
+    elim known.after-if-r-b.branch [
+      | inl way ↦
+          inl (way.up-is,
+            elim way.after-if-r-b-2.branch [
+              | inl w ↦ inl w.if-r-b.is
+              | inr w ↦ inr (w.if-r-b-else-r-b.is, w.if-odd-then-r-b.is)
+            ])
+      | inr way ↦
+          inr (way.up-is, way.if-r-b.is,
+            elim way.not-then-r-b.branch [
+              | inl w ↦ inl w.if-r-b-else-r-b.is
+              | inr w ↦ inr w.if-odd-then-r-b.is
+            ])
+    ] in
+  let (r-is, c-W) = halves W D tw r o up dpos tw-is known.odd.is ow uw in
+  let ad : A * D ≡ W * B = omega only (ap (λ k. k * D) a-is, ap (λ k. W * k) b-is) in
+  let q-is : A / B ≡ W / D =
+    ap (λ k. k / B) (sym (mul-one A)) ∙ same_quotient A W 1 B D pB dpos ad ∙ ap (λ k. k / D) (mul-one W) in
+  let c-is : ltb (A / B) (closest A B) ≡ up =
+    ap (λ k. ltb k (closest A B)) q-is ∙ ap (λ k. ltb (W / D) k) (closest-scale A B W D pB dpos ad) ∙ c-W in
+  let m-is : A % B ≡ W % D * 2 ^ base =
+    ap (λ k. k % B) a-is ∙ ap (λ k. W * 2 ^ base % k) b-is ∙ mul-mod-mul W D (2 ^ base) dpos (two-pow-pos base) in
+  let rD : r < D = omega only (r-is, mod-lt W dpos) in
+  let mag = known.if-up.value-field-0 in
+  let sign = known.if-up.value-field-1 in
+  let σ = cond up (not s) s in
+  let mw : (cond up (B - A % B) (A % B) ≡ mag * 2 ^ base) × (sign ≡ cond σ (2 ^ 31) 0) × (mag * 2 ≤ D) =
+    elim known.if-up.branch [
+      | inl way ↦
+          let hiD : D ≤ r * 2 =
+            elim uw [
+              | inl a ↦ elim a.1 [ | inl g ↦ omega only (g) | inr e ↦ omega only (e.0) ]
+              | inr a ↦ absurd (true≢false (sym way.if-up.is ∙ a.0))
+            ] in
+          (ap (λ u. cond u (B - A % B) (A % B)) way.if-up.is
+             ∙ ap (λ k. k - A % B) b-is ∙ ap (λ k. D * 2 ^ base - k) m-is
+             ∙ sub-mul D (W % D) (2 ^ base) (omega only (r-is, rD))
+             ∙ ap (λ k. (D - k) * 2 ^ base) (sym r-is) ∙ ap (λ k. k * 2 ^ base) (sym way.value-field-0-is),
+           way.value-field-1-is ∙ ap (λ k. bit_xor k 2147483648) sx-is ∙ xor-sign s
+             ∙ ap (λ u. cond (cond u (not s) s) (2 ^ 31) 0) (sym way.if-up.is),
+           omega only (hiD, way.value-field-0-is, rD))
+      | inr way ↦
+          let loD : r * 2 ≤ D =
+            elim uw [
+              | inl a ↦ absurd (true≢false (sym a.0 ∙ way.if-up.is))
+              | inr a ↦ a.1
+            ] in
+          (ap (λ u. cond u (B - A % B) (A % B)) way.if-up.is
+             ∙ m-is ∙ ap (λ k. k * 2 ^ base) (sym r-is ∙ sym way.value-field-0-is),
+           way.value-field-1-is ∙ sx-is ∙ ap (λ u. cond (cond u (not s) s) (2 ^ 31) 0) (sym way.if-up.is),
+           omega only (loD, way.value-field-0-is))
+    ] in
+  let (v-is, sg-is, m2) = mw in
+  let upf : up ≡ false =
+    elim known.if-up.branch [
+      | inl way ↦ absurd (omega only (way.value-field-0-is, rD, known.if-mag-eq0.is))
+      | inr way ↦ way.if-up.is
+    ] in
+  let zero : cond up (B - A % B) (A % B) ≡ 0 * 2 ^ 0 = v-is ∙ ap (λ k. k * 2 ^ base) known.if-mag-eq0.is ∙ omega only in
+  let r0 = fin s 0 (pos 0) in
+  let r-is : of_bits binary32 known.sx.result ≡ r0 = ap (of_bits binary32) sx-is ∙ by-sign s in
+  let fr : T (fits binary32 r0) = subst (λ z. T (fits binary32 z)) r-is (of_bits-fits binary32 known.sx.result) in
+  let hr : HasValue r0 σ (0 * 2 ^ 0) (2 ^ 149) =
+    subst (λ u. HasValue r0 (cond u (not s) s) (0 * 2 ^ 0) (2 ^ 149)) (sym upf) (odd_sign 24 s 0 0 149) in
+  ap canonicalize (known.from_bits-then-mag-eq0.ensures.value ∙ r-is)
+    ∙ sym (rmd-is x y s (leb (2 ^ 31) by) A B up 0 0 r0 pB hx hy c-is zero omega omega fr hr)
+
+pub remainders-remquof-overflow_sub-room {𝓁} : remainders-remquof-overflow_sub-room-goal {𝓁}
+remainders-remquof-overflow_sub-room known =
+  let bx = known.to_bits-ix.result in
+  let x = known.args.x in
+  let y = known.args.y in
+  let back-x : of_bits binary32 bx ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary32 x known.ranges.x.0) in
+  let ux-is : known.ux.result ≡ bx % 2 ^ 31 = known.ux.is ∙ low-mask 31 bx in
+  let by = known.to_bits-iy.result in
+  let back-y : of_bits binary32 by ≡ y = rw known.to_bits-iy.ensures.value (of_bits-to_bits binary32 y known.ranges.y.0) in
+  let uy-is : known.uy.result ≡ by % 2 ^ 31 = known.uy.is ∙ low-mask 31 by in
+  let smx = known.to_bits-ix.range in
+  let smy = known.to_bits-iy.range in
+  let fx : bx % 2 ^ 31 < 2139095040 =
+    omega only (ux-is, known.if-ux-gt2139095040.is, known.if-ux-eq2139095040.is) in
+  let fy : by % 2 ^ 31 < 2139095040 =
+    omega only (uy-is, known.if-uy-gt2139095040.is, known.if-uy-eq2139095040.is) in
+  let py : 0 < by % 2 ^ 31 = omega only (uy-is, known.if-uy-eq0.is) in
+  let num = known.sig_expf-num.result.0 in
+  let div = known.sig_expf-div.result.0 in
+  let ex = known.sig_expf-num.result.1 in
+  let ey = known.sig_expf-div.result.1 in
+  let s = leb (2 ^ 31) bx in
+  let nx = sig (bx % 2 ^ 31) in
+  let ny = sig (by % 2 ^ 31) in
+  let kx = bx % 2 ^ 31 / 2 ^ 23 - 1 in
+  let ky = by % 2 ^ 31 / 2 ^ 23 - 1 in
+  let n-is : num ≡ nx = known.sig_expf-num.ensures.value ∙ ap sig ux-is in
+  let d-is : div ≡ ny = known.sig_expf-div.ensures.value ∙ ap sig uy-is in
+  let x-is : ex ≡ kx = known.sig_expf-num.ensures.unnamed-2 ∙ ap (λ u. u / 2 ^ 23 - 1) ux-is in
+  let y-is : ey ≡ ky = known.sig_expf-div.ensures.unnamed-2 ∙ ap (λ u. u / 2 ^ 23 - 1) uy-is in
+  let A = nx * 2 ^ kx in
+  let B = ny * 2 ^ ky in
+  let pB : 0 < B = mul-pos (sig-pos (by % 2 ^ 31) py) (two-pow-pos ky) in
+  let hx = hx-is bx by smx smy x y back-x back-y fx fy py in
+  let hy = hy-is bx by smx smy x y back-x back-y fx fy py in
+  let sx-is : known.sx.result ≡ cond s (2 ^ 31) 0 = known.sx.is ∙ sign-bits bx smx in
+  let D = known.if-ex-ey-2.value-field-0 in
+  let base = known.if-ex-ey-2.value-field-1 in
+  let tw = known.if-ex-ey-2.value-field-2 in
+  let frame : (W : ℕ) × (A ≡ W * 2 ^ base) × (B ≡ D * 2 ^ base) × (tw ≡ W % (2 * D)) × (D < 2 ^ 25) × (0 < D)
+      × (base ≤ 253) × (known.if-ex-ey-2.value-field-3 ≡ W / (2 * D) % 2 ^ 32) =
+    elim known.if-ex-ey-2.branch [
+      | inl way ↦
+          let le : ky ≤ kx = omega only (way.if-ex-ey-2.is, x-is, y-is) in
+          let W = nx * 2 ^ (kx - ky) in
+          let dD : D ≡ ny = way.value-field-0-is ∙ d-is in
+          let bk : base ≡ ky = way.value-field-1-is ∙ y-is in
+          let dlt : D < 2 ^ 24 = omega only (dD, sig-below (by % 2 ^ 31)) in
+          let mod2 : div * 2 ^ 1 % 2 ^ 32 ≡ 2 * D = omega only (dD, d-is, dlt) in
+          (W, pow-split nx kx ky le ∙ ap (λ k. W * 2 ^ k) (sym bk),
+            ap (λ k. k * 2 ^ ky) (sym dD) ∙ ap (λ k. D * 2 ^ k) (sym bk),
+            way.value-field-2-is ∙ way.reduce_quof-t.ensures.value ∙ ap (λ k. k * 2 ^ (ex - ey) % (div * 2 ^ 1 % 2 ^ 32)) n-is
+              ∙ ap (λ k. nx * 2 ^ (k - ey) % (div * 2 ^ 1 % 2 ^ 32)) x-is
+              ∙ ap (λ k. nx * 2 ^ (kx - k) % (div * 2 ^ 1 % 2 ^ 32)) y-is ∙ ap (λ k. W % k) mod2,
+            omega only (dlt), omega only (dD, sig-pos (by % 2 ^ 31) py), omega only (bk, fy),
+            way.value-field-3-is ∙ way.reduce_quof-t.ensures.unnamed-2
+              ∙ ap (λ k. k * 2 ^ (ex - ey) / (div * 2 ^ 1 % 2 ^ 32) % 2 ^ 32) n-is
+              ∙ ap (λ k. nx * 2 ^ (k - ey) / (div * 2 ^ 1 % 2 ^ 32) % 2 ^ 32) x-is
+              ∙ ap (λ k. nx * 2 ^ (kx - k) / (div * 2 ^ 1 % 2 ^ 32) % 2 ^ 32) y-is ∙ ap (λ k. W / k % 2 ^ 32) mod2)
+      | inr way ↦
+          let kyk : ky ≡ suc kx = omega only (way.if-ex-ey-2.is, known.if-ex-ey.is, x-is, y-is) in
+          let normal : 2 ^ 23 ≤ ny = sig-normal (by % 2 ^ 31) (omega only (kyk)) in
+          let dD : D ≡ 2 * ny = way.value-field-0-is ∙ omega only (d-is, sig-below (by % 2 ^ 31)) in
+          let bk : base ≡ kx = way.value-field-1-is ∙ x-is in
+          let t : B ≡ 2 * ny * 2 ^ kx = ap (λ k. ny * 2 ^ k) kyk ∙ ap (λ k. ny * k) (pow-suc 2 kx) ∙ omega only in
+          let small : nx < 2 * D = omega only (dD, normal, sig-below (bx % 2 ^ 31)) in
+          (nx, ap (λ k. nx * 2 ^ k) (sym bk), t ∙ ap (λ k. k * 2 ^ kx) (sym dD) ∙ ap (λ k. D * 2 ^ k) (sym bk),
+            way.value-field-2-is ∙ n-is ∙ sym (mod-eq_of_lt small),
+            omega only (dD, sig-below (by % 2 ^ 31)), omega only (dD, normal), omega only (bk, kyk, fy),
+            way.value-field-3-is ∙ sym (ap (λ k. k % 2 ^ 32) (div-eq_of_lt small)))
+    ] in
+  let (W, a-is, b-is, tw-is, dlt, dpos, ble, hq-is) = frame in
+  let r = known.if-odd.r in
+  let o = known.odd.result in
+  let up = known.after-if-r-b.up in
+  let ow : ((o ≡ true) × (r ≡ tw - D)) ⊎ ((o ≡ false) × (r ≡ tw)) =
+    elim known.if-odd.branch [
+      | inl way ↦ inl (way.if-odd.is, way.r-is ∙ way.r.is)
+      | inr way ↦ inr (way.if-odd.is, way.r-is)
+    ] in
+  let uw : ((up ≡ true) × ((D < r * 2) ⊎ ((r * 2 ≡ D) × (o ≡ true))))
+      ⊎ ((up ≡ false) × (r * 2 ≤ D) × ((¬ (r * 2 ≡ D)) ⊎ (o ≡ false))) =
+    elim known.after-if-r-b.branch [
+      | inl way ↦
+          inl (way.up-is,
+            elim way.after-if-r-b-2.branch [
+              | inl w ↦ inl w.if-r-b.is
+              | inr w ↦ inr (w.if-r-b-else-r-b.is, w.if-odd-then-r-b.is)
+            ])
+      | inr way ↦
+          inr (way.up-is, way.if-r-b.is,
+            elim way.not-then-r-b.branch [
+              | inl w ↦ inl w.if-r-b-else-r-b.is
+              | inr w ↦ inr w.if-odd-then-r-b.is
+            ])
+    ] in
+  let (r-is, c-W) = halves W D tw r o up dpos tw-is known.odd.is ow uw in
+  let ad : A * D ≡ W * B = omega only (ap (λ k. k * D) a-is, ap (λ k. W * k) b-is) in
+  let q-is : A / B ≡ W / D =
+    ap (λ k. k / B) (sym (mul-one A)) ∙ same_quotient A W 1 B D pB dpos ad ∙ ap (λ k. k / D) (mul-one W) in
+  let c-is : ltb (A / B) (closest A B) ≡ up =
+    ap (λ k. ltb k (closest A B)) q-is ∙ ap (λ k. ltb (W / D) k) (closest-scale A B W D pB dpos ad) ∙ c-W in
+  let m-is : A % B ≡ W % D * 2 ^ base =
+    ap (λ k. k % B) a-is ∙ ap (λ k. W * 2 ^ base % k) b-is ∙ mul-mod-mul W D (2 ^ base) dpos (two-pow-pos base) in
+  let rD : r < D = omega only (r-is, mod-lt W dpos) in
+  let mag = known.if-up.value-field-0 in
+  let sign = known.if-up.value-field-1 in
+  let σ = cond up (not s) s in
+  let mw : (cond up (B - A % B) (A % B) ≡ mag * 2 ^ base) × (sign ≡ cond σ (2 ^ 31) 0) × (mag * 2 ≤ D) =
+    elim known.if-up.branch [
+      | inl way ↦
+          let hiD : D ≤ r * 2 =
+            elim uw [
+              | inl a ↦ elim a.1 [ | inl g ↦ omega only (g) | inr e ↦ omega only (e.0) ]
+              | inr a ↦ absurd (true≢false (sym way.if-up.is ∙ a.0))
+            ] in
+          (ap (λ u. cond u (B - A % B) (A % B)) way.if-up.is
+             ∙ ap (λ k. k - A % B) b-is ∙ ap (λ k. D * 2 ^ base - k) m-is
+             ∙ sub-mul D (W % D) (2 ^ base) (omega only (r-is, rD))
+             ∙ ap (λ k. (D - k) * 2 ^ base) (sym r-is) ∙ ap (λ k. k * 2 ^ base) (sym way.value-field-0-is),
+           way.value-field-1-is ∙ ap (λ k. bit_xor k 2147483648) sx-is ∙ xor-sign s
+             ∙ ap (λ u. cond (cond u (not s) s) (2 ^ 31) 0) (sym way.if-up.is),
+           omega only (hiD, way.value-field-0-is, rD))
+      | inr way ↦
+          let loD : r * 2 ≤ D =
+            elim uw [
+              | inl a ↦ absurd (true≢false (sym a.0 ∙ way.if-up.is))
+              | inr a ↦ a.1
+            ] in
+          (ap (λ u. cond u (B - A % B) (A % B)) way.if-up.is
+             ∙ m-is ∙ ap (λ k. k * 2 ^ base) (sym r-is ∙ sym way.value-field-0-is),
+           way.value-field-1-is ∙ sx-is ∙ ap (λ u. cond (cond u (not s) s) (2 ^ 31) 0) (sym way.if-up.is),
+           omega only (loD, way.value-field-0-is))
+    ] in
+  let (v-is, sg-is, m2) = mw in
+  let short : mag < 2 ^ 24 = omega only (m2, dlt) in
+  let pm : 0 < mag = omega only (known.if-mag-eq0.is) in
+  let width = known.leading_zeros.ensures.value.above_one pm in
+  let lo : 2 ^ log2 mag ≤ mag = log2_self-le mag pm in
+  let l24 : log2 mag < 24 = lt_of_pow-lt (log2 mag) 24 (omega only (lo, short)) in
+  let log-is : known.log.result ≡ log2 mag = omega only (known.log.is, width) in
+  omega only (log-is, l24)
+
+pub remainders-remquof-overflow_add-bits {𝓁} : remainders-remquof-overflow_add-bits-goal {𝓁}
+remainders-remquof-overflow_add-bits known =
+  let bx = known.to_bits-ix.result in
+  let x = known.args.x in
+  let y = known.args.y in
+  let back-x : of_bits binary32 bx ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary32 x known.ranges.x.0) in
+  let ux-is : known.ux.result ≡ bx % 2 ^ 31 = known.ux.is ∙ low-mask 31 bx in
+  let by = known.to_bits-iy.result in
+  let back-y : of_bits binary32 by ≡ y = rw known.to_bits-iy.ensures.value (of_bits-to_bits binary32 y known.ranges.y.0) in
+  let uy-is : known.uy.result ≡ by % 2 ^ 31 = known.uy.is ∙ low-mask 31 by in
+  let smx = known.to_bits-ix.range in
+  let smy = known.to_bits-iy.range in
+  let fx : bx % 2 ^ 31 < 2139095040 =
+    omega only (ux-is, known.if-ux-gt2139095040.is, known.if-ux-eq2139095040.is) in
+  let fy : by % 2 ^ 31 < 2139095040 =
+    omega only (uy-is, known.if-uy-gt2139095040.is, known.if-uy-eq2139095040.is) in
+  let py : 0 < by % 2 ^ 31 = omega only (uy-is, known.if-uy-eq0.is) in
+  let num = known.sig_expf-num.result.0 in
+  let div = known.sig_expf-div.result.0 in
+  let ex = known.sig_expf-num.result.1 in
+  let ey = known.sig_expf-div.result.1 in
+  let s = leb (2 ^ 31) bx in
+  let nx = sig (bx % 2 ^ 31) in
+  let ny = sig (by % 2 ^ 31) in
+  let kx = bx % 2 ^ 31 / 2 ^ 23 - 1 in
+  let ky = by % 2 ^ 31 / 2 ^ 23 - 1 in
+  let n-is : num ≡ nx = known.sig_expf-num.ensures.value ∙ ap sig ux-is in
+  let d-is : div ≡ ny = known.sig_expf-div.ensures.value ∙ ap sig uy-is in
+  let x-is : ex ≡ kx = known.sig_expf-num.ensures.unnamed-2 ∙ ap (λ u. u / 2 ^ 23 - 1) ux-is in
+  let y-is : ey ≡ ky = known.sig_expf-div.ensures.unnamed-2 ∙ ap (λ u. u / 2 ^ 23 - 1) uy-is in
+  let A = nx * 2 ^ kx in
+  let B = ny * 2 ^ ky in
+  let pB : 0 < B = mul-pos (sig-pos (by % 2 ^ 31) py) (two-pow-pos ky) in
+  let hx = hx-is bx by smx smy x y back-x back-y fx fy py in
+  let hy = hy-is bx by smx smy x y back-x back-y fx fy py in
+  let sx-is : known.sx.result ≡ cond s (2 ^ 31) 0 = known.sx.is ∙ sign-bits bx smx in
+  let D = known.if-ex-ey-2.value-field-0 in
+  let base = known.if-ex-ey-2.value-field-1 in
+  let tw = known.if-ex-ey-2.value-field-2 in
+  let frame : (W : ℕ) × (A ≡ W * 2 ^ base) × (B ≡ D * 2 ^ base) × (tw ≡ W % (2 * D)) × (D < 2 ^ 25) × (0 < D)
+      × (base ≤ 253) × (known.if-ex-ey-2.value-field-3 ≡ W / (2 * D) % 2 ^ 32) =
+    elim known.if-ex-ey-2.branch [
+      | inl way ↦
+          let le : ky ≤ kx = omega only (way.if-ex-ey-2.is, x-is, y-is) in
+          let W = nx * 2 ^ (kx - ky) in
+          let dD : D ≡ ny = way.value-field-0-is ∙ d-is in
+          let bk : base ≡ ky = way.value-field-1-is ∙ y-is in
+          let dlt : D < 2 ^ 24 = omega only (dD, sig-below (by % 2 ^ 31)) in
+          let mod2 : div * 2 ^ 1 % 2 ^ 32 ≡ 2 * D = omega only (dD, d-is, dlt) in
+          (W, pow-split nx kx ky le ∙ ap (λ k. W * 2 ^ k) (sym bk),
+            ap (λ k. k * 2 ^ ky) (sym dD) ∙ ap (λ k. D * 2 ^ k) (sym bk),
+            way.value-field-2-is ∙ way.reduce_quof-t.ensures.value ∙ ap (λ k. k * 2 ^ (ex - ey) % (div * 2 ^ 1 % 2 ^ 32)) n-is
+              ∙ ap (λ k. nx * 2 ^ (k - ey) % (div * 2 ^ 1 % 2 ^ 32)) x-is
+              ∙ ap (λ k. nx * 2 ^ (kx - k) % (div * 2 ^ 1 % 2 ^ 32)) y-is ∙ ap (λ k. W % k) mod2,
+            omega only (dlt), omega only (dD, sig-pos (by % 2 ^ 31) py), omega only (bk, fy),
+            way.value-field-3-is ∙ way.reduce_quof-t.ensures.unnamed-2
+              ∙ ap (λ k. k * 2 ^ (ex - ey) / (div * 2 ^ 1 % 2 ^ 32) % 2 ^ 32) n-is
+              ∙ ap (λ k. nx * 2 ^ (k - ey) / (div * 2 ^ 1 % 2 ^ 32) % 2 ^ 32) x-is
+              ∙ ap (λ k. nx * 2 ^ (kx - k) / (div * 2 ^ 1 % 2 ^ 32) % 2 ^ 32) y-is ∙ ap (λ k. W / k % 2 ^ 32) mod2)
+      | inr way ↦
+          let kyk : ky ≡ suc kx = omega only (way.if-ex-ey-2.is, known.if-ex-ey.is, x-is, y-is) in
+          let normal : 2 ^ 23 ≤ ny = sig-normal (by % 2 ^ 31) (omega only (kyk)) in
+          let dD : D ≡ 2 * ny = way.value-field-0-is ∙ omega only (d-is, sig-below (by % 2 ^ 31)) in
+          let bk : base ≡ kx = way.value-field-1-is ∙ x-is in
+          let t : B ≡ 2 * ny * 2 ^ kx = ap (λ k. ny * 2 ^ k) kyk ∙ ap (λ k. ny * k) (pow-suc 2 kx) ∙ omega only in
+          let small : nx < 2 * D = omega only (dD, normal, sig-below (bx % 2 ^ 31)) in
+          (nx, ap (λ k. nx * 2 ^ k) (sym bk), t ∙ ap (λ k. k * 2 ^ kx) (sym dD) ∙ ap (λ k. D * 2 ^ k) (sym bk),
+            way.value-field-2-is ∙ n-is ∙ sym (mod-eq_of_lt small),
+            omega only (dD, sig-below (by % 2 ^ 31)), omega only (dD, normal), omega only (bk, kyk, fy),
+            way.value-field-3-is ∙ sym (ap (λ k. k % 2 ^ 32) (div-eq_of_lt small)))
+    ] in
+  let (W, a-is, b-is, tw-is, dlt, dpos, ble, hq-is) = frame in
+  let r = known.if-odd.r in
+  let o = known.odd.result in
+  let up = known.after-if-r-b.up in
+  let ow : ((o ≡ true) × (r ≡ tw - D)) ⊎ ((o ≡ false) × (r ≡ tw)) =
+    elim known.if-odd.branch [
+      | inl way ↦ inl (way.if-odd.is, way.r-is ∙ way.r.is)
+      | inr way ↦ inr (way.if-odd.is, way.r-is)
+    ] in
+  let uw : ((up ≡ true) × ((D < r * 2) ⊎ ((r * 2 ≡ D) × (o ≡ true))))
+      ⊎ ((up ≡ false) × (r * 2 ≤ D) × ((¬ (r * 2 ≡ D)) ⊎ (o ≡ false))) =
+    elim known.after-if-r-b.branch [
+      | inl way ↦
+          inl (way.up-is,
+            elim way.after-if-r-b-2.branch [
+              | inl w ↦ inl w.if-r-b.is
+              | inr w ↦ inr (w.if-r-b-else-r-b.is, w.if-odd-then-r-b.is)
+            ])
+      | inr way ↦
+          inr (way.up-is, way.if-r-b.is,
+            elim way.not-then-r-b.branch [
+              | inl w ↦ inl w.if-r-b-else-r-b.is
+              | inr w ↦ inr w.if-odd-then-r-b.is
+            ])
+    ] in
+  let (r-is, c-W) = halves W D tw r o up dpos tw-is known.odd.is ow uw in
+  let ad : A * D ≡ W * B = omega only (ap (λ k. k * D) a-is, ap (λ k. W * k) b-is) in
+  let q-is : A / B ≡ W / D =
+    ap (λ k. k / B) (sym (mul-one A)) ∙ same_quotient A W 1 B D pB dpos ad ∙ ap (λ k. k / D) (mul-one W) in
+  let c-is : ltb (A / B) (closest A B) ≡ up =
+    ap (λ k. ltb k (closest A B)) q-is ∙ ap (λ k. ltb (W / D) k) (closest-scale A B W D pB dpos ad) ∙ c-W in
+  let m-is : A % B ≡ W % D * 2 ^ base =
+    ap (λ k. k % B) a-is ∙ ap (λ k. W * 2 ^ base % k) b-is ∙ mul-mod-mul W D (2 ^ base) dpos (two-pow-pos base) in
+  let rD : r < D = omega only (r-is, mod-lt W dpos) in
+  let mag = known.if-up.value-field-0 in
+  let sign = known.if-up.value-field-1 in
+  let σ = cond up (not s) s in
+  let mw : (cond up (B - A % B) (A % B) ≡ mag * 2 ^ base) × (sign ≡ cond σ (2 ^ 31) 0) × (mag * 2 ≤ D) =
+    elim known.if-up.branch [
+      | inl way ↦
+          let hiD : D ≤ r * 2 =
+            elim uw [
+              | inl a ↦ elim a.1 [ | inl g ↦ omega only (g) | inr e ↦ omega only (e.0) ]
+              | inr a ↦ absurd (true≢false (sym way.if-up.is ∙ a.0))
+            ] in
+          (ap (λ u. cond u (B - A % B) (A % B)) way.if-up.is
+             ∙ ap (λ k. k - A % B) b-is ∙ ap (λ k. D * 2 ^ base - k) m-is
+             ∙ sub-mul D (W % D) (2 ^ base) (omega only (r-is, rD))
+             ∙ ap (λ k. (D - k) * 2 ^ base) (sym r-is) ∙ ap (λ k. k * 2 ^ base) (sym way.value-field-0-is),
+           way.value-field-1-is ∙ ap (λ k. bit_xor k 2147483648) sx-is ∙ xor-sign s
+             ∙ ap (λ u. cond (cond u (not s) s) (2 ^ 31) 0) (sym way.if-up.is),
+           omega only (hiD, way.value-field-0-is, rD))
+      | inr way ↦
+          let loD : r * 2 ≤ D =
+            elim uw [
+              | inl a ↦ absurd (true≢false (sym a.0 ∙ way.if-up.is))
+              | inr a ↦ a.1
+            ] in
+          (ap (λ u. cond u (B - A % B) (A % B)) way.if-up.is
+             ∙ m-is ∙ ap (λ k. k * 2 ^ base) (sym r-is ∙ sym way.value-field-0-is),
+           way.value-field-1-is ∙ sx-is ∙ ap (λ u. cond (cond u (not s) s) (2 ^ 31) 0) (sym way.if-up.is),
+           omega only (loD, way.value-field-0-is))
+    ] in
+  let (v-is, sg-is, m2) = mw in
+  let short : mag < 2 ^ 24 = omega only (m2, dlt) in
+  let pm : 0 < mag = omega only (known.if-mag-eq0.is) in
+  let width = known.leading_zeros.ensures.value.above_one pm in
+  let lo : 2 ^ log2 mag ≤ mag = log2_self-le mag pm in
+  let l24 : log2 mag < 24 = lt_of_pow-lt (log2 mag) 24 (omega only (lo, short)) in
+  let log-is : known.log.result ≡ log2 mag = omega only (known.log.is, width) in
+  let h = known.if-base-room.shift in
+  let room-is : known.room.result ≡ 23 - log2 mag = known.room.is ∙ ap (λ n. 23 - n) log-is in
+  let way : ((h ≡ base) × (base < 23 - log2 mag)) ⊎ ((h ≡ 23 - log2 mag) × (23 - log2 mag ≤ base)) =
+    elim known.if-base-room.branch [
+      | inl way ↦ inl (way.shift-is, omega only (room-is, way.if-base-room.is))
+      | inr way ↦ inr (way.shift-is ∙ room-is, omega only (room-is, way.if-base-room.is))
+    ] in
+  let (Q, K, val, bnd, pat) = repack σ mag base h pm short ble way in
+  omega only (bnd)
+
+pub remainders-remquof-overflow_add-result {𝓁} : remainders-remquof-overflow_add-result-goal {𝓁}
+remainders-remquof-overflow_add-result known =
+  let bx = known.to_bits-ix.result in
+  let x = known.args.x in
+  let y = known.args.y in
+  let back-x : of_bits binary32 bx ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary32 x known.ranges.x.0) in
+  let ux-is : known.ux.result ≡ bx % 2 ^ 31 = known.ux.is ∙ low-mask 31 bx in
+  let by = known.to_bits-iy.result in
+  let back-y : of_bits binary32 by ≡ y = rw known.to_bits-iy.ensures.value (of_bits-to_bits binary32 y known.ranges.y.0) in
+  let uy-is : known.uy.result ≡ by % 2 ^ 31 = known.uy.is ∙ low-mask 31 by in
+  let smx = known.to_bits-ix.range in
+  let smy = known.to_bits-iy.range in
+  let fx : bx % 2 ^ 31 < 2139095040 =
+    omega only (ux-is, known.if-ux-gt2139095040.is, known.if-ux-eq2139095040.is) in
+  let fy : by % 2 ^ 31 < 2139095040 =
+    omega only (uy-is, known.if-uy-gt2139095040.is, known.if-uy-eq2139095040.is) in
+  let py : 0 < by % 2 ^ 31 = omega only (uy-is, known.if-uy-eq0.is) in
+  let num = known.sig_expf-num.result.0 in
+  let div = known.sig_expf-div.result.0 in
+  let ex = known.sig_expf-num.result.1 in
+  let ey = known.sig_expf-div.result.1 in
+  let s = leb (2 ^ 31) bx in
+  let nx = sig (bx % 2 ^ 31) in
+  let ny = sig (by % 2 ^ 31) in
+  let kx = bx % 2 ^ 31 / 2 ^ 23 - 1 in
+  let ky = by % 2 ^ 31 / 2 ^ 23 - 1 in
+  let n-is : num ≡ nx = known.sig_expf-num.ensures.value ∙ ap sig ux-is in
+  let d-is : div ≡ ny = known.sig_expf-div.ensures.value ∙ ap sig uy-is in
+  let x-is : ex ≡ kx = known.sig_expf-num.ensures.unnamed-2 ∙ ap (λ u. u / 2 ^ 23 - 1) ux-is in
+  let y-is : ey ≡ ky = known.sig_expf-div.ensures.unnamed-2 ∙ ap (λ u. u / 2 ^ 23 - 1) uy-is in
+  let A = nx * 2 ^ kx in
+  let B = ny * 2 ^ ky in
+  let pB : 0 < B = mul-pos (sig-pos (by % 2 ^ 31) py) (two-pow-pos ky) in
+  let hx = hx-is bx by smx smy x y back-x back-y fx fy py in
+  let hy = hy-is bx by smx smy x y back-x back-y fx fy py in
+  let sx-is : known.sx.result ≡ cond s (2 ^ 31) 0 = known.sx.is ∙ sign-bits bx smx in
+  let D = known.if-ex-ey-2.value-field-0 in
+  let base = known.if-ex-ey-2.value-field-1 in
+  let tw = known.if-ex-ey-2.value-field-2 in
+  let frame : (W : ℕ) × (A ≡ W * 2 ^ base) × (B ≡ D * 2 ^ base) × (tw ≡ W % (2 * D)) × (D < 2 ^ 25) × (0 < D)
+      × (base ≤ 253) × (known.if-ex-ey-2.value-field-3 ≡ W / (2 * D) % 2 ^ 32) =
+    elim known.if-ex-ey-2.branch [
+      | inl way ↦
+          let le : ky ≤ kx = omega only (way.if-ex-ey-2.is, x-is, y-is) in
+          let W = nx * 2 ^ (kx - ky) in
+          let dD : D ≡ ny = way.value-field-0-is ∙ d-is in
+          let bk : base ≡ ky = way.value-field-1-is ∙ y-is in
+          let dlt : D < 2 ^ 24 = omega only (dD, sig-below (by % 2 ^ 31)) in
+          let mod2 : div * 2 ^ 1 % 2 ^ 32 ≡ 2 * D = omega only (dD, d-is, dlt) in
+          (W, pow-split nx kx ky le ∙ ap (λ k. W * 2 ^ k) (sym bk),
+            ap (λ k. k * 2 ^ ky) (sym dD) ∙ ap (λ k. D * 2 ^ k) (sym bk),
+            way.value-field-2-is ∙ way.reduce_quof-t.ensures.value ∙ ap (λ k. k * 2 ^ (ex - ey) % (div * 2 ^ 1 % 2 ^ 32)) n-is
+              ∙ ap (λ k. nx * 2 ^ (k - ey) % (div * 2 ^ 1 % 2 ^ 32)) x-is
+              ∙ ap (λ k. nx * 2 ^ (kx - k) % (div * 2 ^ 1 % 2 ^ 32)) y-is ∙ ap (λ k. W % k) mod2,
+            omega only (dlt), omega only (dD, sig-pos (by % 2 ^ 31) py), omega only (bk, fy),
+            way.value-field-3-is ∙ way.reduce_quof-t.ensures.unnamed-2
+              ∙ ap (λ k. k * 2 ^ (ex - ey) / (div * 2 ^ 1 % 2 ^ 32) % 2 ^ 32) n-is
+              ∙ ap (λ k. nx * 2 ^ (k - ey) / (div * 2 ^ 1 % 2 ^ 32) % 2 ^ 32) x-is
+              ∙ ap (λ k. nx * 2 ^ (kx - k) / (div * 2 ^ 1 % 2 ^ 32) % 2 ^ 32) y-is ∙ ap (λ k. W / k % 2 ^ 32) mod2)
+      | inr way ↦
+          let kyk : ky ≡ suc kx = omega only (way.if-ex-ey-2.is, known.if-ex-ey.is, x-is, y-is) in
+          let normal : 2 ^ 23 ≤ ny = sig-normal (by % 2 ^ 31) (omega only (kyk)) in
+          let dD : D ≡ 2 * ny = way.value-field-0-is ∙ omega only (d-is, sig-below (by % 2 ^ 31)) in
+          let bk : base ≡ kx = way.value-field-1-is ∙ x-is in
+          let t : B ≡ 2 * ny * 2 ^ kx = ap (λ k. ny * 2 ^ k) kyk ∙ ap (λ k. ny * k) (pow-suc 2 kx) ∙ omega only in
+          let small : nx < 2 * D = omega only (dD, normal, sig-below (bx % 2 ^ 31)) in
+          (nx, ap (λ k. nx * 2 ^ k) (sym bk), t ∙ ap (λ k. k * 2 ^ kx) (sym dD) ∙ ap (λ k. D * 2 ^ k) (sym bk),
+            way.value-field-2-is ∙ n-is ∙ sym (mod-eq_of_lt small),
+            omega only (dD, sig-below (by % 2 ^ 31)), omega only (dD, normal), omega only (bk, kyk, fy),
+            way.value-field-3-is ∙ sym (ap (λ k. k % 2 ^ 32) (div-eq_of_lt small)))
+    ] in
+  let (W, a-is, b-is, tw-is, dlt, dpos, ble, hq-is) = frame in
+  let r = known.if-odd.r in
+  let o = known.odd.result in
+  let up = known.after-if-r-b.up in
+  let ow : ((o ≡ true) × (r ≡ tw - D)) ⊎ ((o ≡ false) × (r ≡ tw)) =
+    elim known.if-odd.branch [
+      | inl way ↦ inl (way.if-odd.is, way.r-is ∙ way.r.is)
+      | inr way ↦ inr (way.if-odd.is, way.r-is)
+    ] in
+  let uw : ((up ≡ true) × ((D < r * 2) ⊎ ((r * 2 ≡ D) × (o ≡ true))))
+      ⊎ ((up ≡ false) × (r * 2 ≤ D) × ((¬ (r * 2 ≡ D)) ⊎ (o ≡ false))) =
+    elim known.after-if-r-b.branch [
+      | inl way ↦
+          inl (way.up-is,
+            elim way.after-if-r-b-2.branch [
+              | inl w ↦ inl w.if-r-b.is
+              | inr w ↦ inr (w.if-r-b-else-r-b.is, w.if-odd-then-r-b.is)
+            ])
+      | inr way ↦
+          inr (way.up-is, way.if-r-b.is,
+            elim way.not-then-r-b.branch [
+              | inl w ↦ inl w.if-r-b-else-r-b.is
+              | inr w ↦ inr w.if-odd-then-r-b.is
+            ])
+    ] in
+  let (r-is, c-W) = halves W D tw r o up dpos tw-is known.odd.is ow uw in
+  let ad : A * D ≡ W * B = omega only (ap (λ k. k * D) a-is, ap (λ k. W * k) b-is) in
+  let q-is : A / B ≡ W / D =
+    ap (λ k. k / B) (sym (mul-one A)) ∙ same_quotient A W 1 B D pB dpos ad ∙ ap (λ k. k / D) (mul-one W) in
+  let c-is : ltb (A / B) (closest A B) ≡ up =
+    ap (λ k. ltb k (closest A B)) q-is ∙ ap (λ k. ltb (W / D) k) (closest-scale A B W D pB dpos ad) ∙ c-W in
+  let m-is : A % B ≡ W % D * 2 ^ base =
+    ap (λ k. k % B) a-is ∙ ap (λ k. W * 2 ^ base % k) b-is ∙ mul-mod-mul W D (2 ^ base) dpos (two-pow-pos base) in
+  let rD : r < D = omega only (r-is, mod-lt W dpos) in
+  let mag = known.if-up.value-field-0 in
+  let sign = known.if-up.value-field-1 in
+  let σ = cond up (not s) s in
+  let mw : (cond up (B - A % B) (A % B) ≡ mag * 2 ^ base) × (sign ≡ cond σ (2 ^ 31) 0) × (mag * 2 ≤ D) =
+    elim known.if-up.branch [
+      | inl way ↦
+          let hiD : D ≤ r * 2 =
+            elim uw [
+              | inl a ↦ elim a.1 [ | inl g ↦ omega only (g) | inr e ↦ omega only (e.0) ]
+              | inr a ↦ absurd (true≢false (sym way.if-up.is ∙ a.0))
+            ] in
+          (ap (λ u. cond u (B - A % B) (A % B)) way.if-up.is
+             ∙ ap (λ k. k - A % B) b-is ∙ ap (λ k. D * 2 ^ base - k) m-is
+             ∙ sub-mul D (W % D) (2 ^ base) (omega only (r-is, rD))
+             ∙ ap (λ k. (D - k) * 2 ^ base) (sym r-is) ∙ ap (λ k. k * 2 ^ base) (sym way.value-field-0-is),
+           way.value-field-1-is ∙ ap (λ k. bit_xor k 2147483648) sx-is ∙ xor-sign s
+             ∙ ap (λ u. cond (cond u (not s) s) (2 ^ 31) 0) (sym way.if-up.is),
+           omega only (hiD, way.value-field-0-is, rD))
+      | inr way ↦
+          let loD : r * 2 ≤ D =
+            elim uw [
+              | inl a ↦ absurd (true≢false (sym a.0 ∙ way.if-up.is))
+              | inr a ↦ a.1
+            ] in
+          (ap (λ u. cond u (B - A % B) (A % B)) way.if-up.is
+             ∙ m-is ∙ ap (λ k. k * 2 ^ base) (sym r-is ∙ sym way.value-field-0-is),
+           way.value-field-1-is ∙ sx-is ∙ ap (λ u. cond (cond u (not s) s) (2 ^ 31) 0) (sym way.if-up.is),
+           omega only (loD, way.value-field-0-is))
+    ] in
+  let (v-is, sg-is, m2) = mw in
+  let short : mag < 2 ^ 24 = omega only (m2, dlt) in
+  let pm : 0 < mag = omega only (known.if-mag-eq0.is) in
+  let width = known.leading_zeros.ensures.value.above_one pm in
+  let lo : 2 ^ log2 mag ≤ mag = log2_self-le mag pm in
+  let l24 : log2 mag < 24 = lt_of_pow-lt (log2 mag) 24 (omega only (lo, short)) in
+  let log-is : known.log.result ≡ log2 mag = omega only (known.log.is, width) in
+  let h = known.if-base-room.shift in
+  let room-is : known.room.result ≡ 23 - log2 mag = known.room.is ∙ ap (λ n. 23 - n) log-is in
+  let way : ((h ≡ base) × (base < 23 - log2 mag)) ⊎ ((h ≡ 23 - log2 mag) × (23 - log2 mag ≤ base)) =
+    elim known.if-base-room.branch [
+      | inl way ↦ inl (way.shift-is, omega only (room-is, way.if-base-room.is))
+      | inr way ↦ inr (way.shift-is ∙ room-is, omega only (room-is, way.if-base-room.is))
+    ] in
+  let (Q, K, val, bnd, pat) = repack σ mag base h pm short ble way in
+  omega only (bnd, known.bits.is, sg-is, cond-le σ)
+
+pub remainders-remquof-returns {𝓁} : remainders-remquof-returns-goal {𝓁}
+remainders-remquof-returns known =
+  let bx = known.to_bits-ix.result in
+  let x = known.args.x in
+  let y = known.args.y in
+  let back-x : of_bits binary32 bx ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary32 x known.ranges.x.0) in
+  let ux-is : known.ux.result ≡ bx % 2 ^ 31 = known.ux.is ∙ low-mask 31 bx in
+  let by = known.to_bits-iy.result in
+  let back-y : of_bits binary32 by ≡ y = rw known.to_bits-iy.ensures.value (of_bits-to_bits binary32 y known.ranges.y.0) in
+  let uy-is : known.uy.result ≡ by % 2 ^ 31 = known.uy.is ∙ low-mask 31 by in
+  let smx = known.to_bits-ix.range in
+  let smy = known.to_bits-iy.range in
+  let fx : bx % 2 ^ 31 < 2139095040 =
+    omega only (ux-is, known.if-ux-gt2139095040.is, known.if-ux-eq2139095040.is) in
+  let fy : by % 2 ^ 31 < 2139095040 =
+    omega only (uy-is, known.if-uy-gt2139095040.is, known.if-uy-eq2139095040.is) in
+  let py : 0 < by % 2 ^ 31 = omega only (uy-is, known.if-uy-eq0.is) in
+  let num = known.sig_expf-num.result.0 in
+  let div = known.sig_expf-div.result.0 in
+  let ex = known.sig_expf-num.result.1 in
+  let ey = known.sig_expf-div.result.1 in
+  let s = leb (2 ^ 31) bx in
+  let nx = sig (bx % 2 ^ 31) in
+  let ny = sig (by % 2 ^ 31) in
+  let kx = bx % 2 ^ 31 / 2 ^ 23 - 1 in
+  let ky = by % 2 ^ 31 / 2 ^ 23 - 1 in
+  let n-is : num ≡ nx = known.sig_expf-num.ensures.value ∙ ap sig ux-is in
+  let d-is : div ≡ ny = known.sig_expf-div.ensures.value ∙ ap sig uy-is in
+  let x-is : ex ≡ kx = known.sig_expf-num.ensures.unnamed-2 ∙ ap (λ u. u / 2 ^ 23 - 1) ux-is in
+  let y-is : ey ≡ ky = known.sig_expf-div.ensures.unnamed-2 ∙ ap (λ u. u / 2 ^ 23 - 1) uy-is in
+  let A = nx * 2 ^ kx in
+  let B = ny * 2 ^ ky in
+  let pB : 0 < B = mul-pos (sig-pos (by % 2 ^ 31) py) (two-pow-pos ky) in
+  let hx = hx-is bx by smx smy x y back-x back-y fx fy py in
+  let hy = hy-is bx by smx smy x y back-x back-y fx fy py in
+  let sx-is : known.sx.result ≡ cond s (2 ^ 31) 0 = known.sx.is ∙ sign-bits bx smx in
+  let D = known.if-ex-ey-2.value-field-0 in
+  let base = known.if-ex-ey-2.value-field-1 in
+  let tw = known.if-ex-ey-2.value-field-2 in
+  let frame : (W : ℕ) × (A ≡ W * 2 ^ base) × (B ≡ D * 2 ^ base) × (tw ≡ W % (2 * D)) × (D < 2 ^ 25) × (0 < D)
+      × (base ≤ 253) × (known.if-ex-ey-2.value-field-3 ≡ W / (2 * D) % 2 ^ 32) =
+    elim known.if-ex-ey-2.branch [
+      | inl way ↦
+          let le : ky ≤ kx = omega only (way.if-ex-ey-2.is, x-is, y-is) in
+          let W = nx * 2 ^ (kx - ky) in
+          let dD : D ≡ ny = way.value-field-0-is ∙ d-is in
+          let bk : base ≡ ky = way.value-field-1-is ∙ y-is in
+          let dlt : D < 2 ^ 24 = omega only (dD, sig-below (by % 2 ^ 31)) in
+          let mod2 : div * 2 ^ 1 % 2 ^ 32 ≡ 2 * D = omega only (dD, d-is, dlt) in
+          (W, pow-split nx kx ky le ∙ ap (λ k. W * 2 ^ k) (sym bk),
+            ap (λ k. k * 2 ^ ky) (sym dD) ∙ ap (λ k. D * 2 ^ k) (sym bk),
+            way.value-field-2-is ∙ way.reduce_quof-t.ensures.value ∙ ap (λ k. k * 2 ^ (ex - ey) % (div * 2 ^ 1 % 2 ^ 32)) n-is
+              ∙ ap (λ k. nx * 2 ^ (k - ey) % (div * 2 ^ 1 % 2 ^ 32)) x-is
+              ∙ ap (λ k. nx * 2 ^ (kx - k) % (div * 2 ^ 1 % 2 ^ 32)) y-is ∙ ap (λ k. W % k) mod2,
+            omega only (dlt), omega only (dD, sig-pos (by % 2 ^ 31) py), omega only (bk, fy),
+            way.value-field-3-is ∙ way.reduce_quof-t.ensures.unnamed-2
+              ∙ ap (λ k. k * 2 ^ (ex - ey) / (div * 2 ^ 1 % 2 ^ 32) % 2 ^ 32) n-is
+              ∙ ap (λ k. nx * 2 ^ (k - ey) / (div * 2 ^ 1 % 2 ^ 32) % 2 ^ 32) x-is
+              ∙ ap (λ k. nx * 2 ^ (kx - k) / (div * 2 ^ 1 % 2 ^ 32) % 2 ^ 32) y-is ∙ ap (λ k. W / k % 2 ^ 32) mod2)
+      | inr way ↦
+          let kyk : ky ≡ suc kx = omega only (way.if-ex-ey-2.is, known.if-ex-ey.is, x-is, y-is) in
+          let normal : 2 ^ 23 ≤ ny = sig-normal (by % 2 ^ 31) (omega only (kyk)) in
+          let dD : D ≡ 2 * ny = way.value-field-0-is ∙ omega only (d-is, sig-below (by % 2 ^ 31)) in
+          let bk : base ≡ kx = way.value-field-1-is ∙ x-is in
+          let t : B ≡ 2 * ny * 2 ^ kx = ap (λ k. ny * 2 ^ k) kyk ∙ ap (λ k. ny * k) (pow-suc 2 kx) ∙ omega only in
+          let small : nx < 2 * D = omega only (dD, normal, sig-below (bx % 2 ^ 31)) in
+          (nx, ap (λ k. nx * 2 ^ k) (sym bk), t ∙ ap (λ k. k * 2 ^ kx) (sym dD) ∙ ap (λ k. D * 2 ^ k) (sym bk),
+            way.value-field-2-is ∙ n-is ∙ sym (mod-eq_of_lt small),
+            omega only (dD, sig-below (by % 2 ^ 31)), omega only (dD, normal), omega only (bk, kyk, fy),
+            way.value-field-3-is ∙ sym (ap (λ k. k % 2 ^ 32) (div-eq_of_lt small)))
+    ] in
+  let (W, a-is, b-is, tw-is, dlt, dpos, ble, hq-is) = frame in
+  let r = known.if-odd.r in
+  let o = known.odd.result in
+  let up = known.after-if-r-b.up in
+  let ow : ((o ≡ true) × (r ≡ tw - D)) ⊎ ((o ≡ false) × (r ≡ tw)) =
+    elim known.if-odd.branch [
+      | inl way ↦ inl (way.if-odd.is, way.r-is ∙ way.r.is)
+      | inr way ↦ inr (way.if-odd.is, way.r-is)
+    ] in
+  let uw : ((up ≡ true) × ((D < r * 2) ⊎ ((r * 2 ≡ D) × (o ≡ true))))
+      ⊎ ((up ≡ false) × (r * 2 ≤ D) × ((¬ (r * 2 ≡ D)) ⊎ (o ≡ false))) =
+    elim known.after-if-r-b.branch [
+      | inl way ↦
+          inl (way.up-is,
+            elim way.after-if-r-b-2.branch [
+              | inl w ↦ inl w.if-r-b.is
+              | inr w ↦ inr (w.if-r-b-else-r-b.is, w.if-odd-then-r-b.is)
+            ])
+      | inr way ↦
+          inr (way.up-is, way.if-r-b.is,
+            elim way.not-then-r-b.branch [
+              | inl w ↦ inl w.if-r-b-else-r-b.is
+              | inr w ↦ inr w.if-odd-then-r-b.is
+            ])
+    ] in
+  let (r-is, c-W) = halves W D tw r o up dpos tw-is known.odd.is ow uw in
+  let ad : A * D ≡ W * B = omega only (ap (λ k. k * D) a-is, ap (λ k. W * k) b-is) in
+  let q-is : A / B ≡ W / D =
+    ap (λ k. k / B) (sym (mul-one A)) ∙ same_quotient A W 1 B D pB dpos ad ∙ ap (λ k. k / D) (mul-one W) in
+  let c-is : ltb (A / B) (closest A B) ≡ up =
+    ap (λ k. ltb k (closest A B)) q-is ∙ ap (λ k. ltb (W / D) k) (closest-scale A B W D pB dpos ad) ∙ c-W in
+  let m-is : A % B ≡ W % D * 2 ^ base =
+    ap (λ k. k % B) a-is ∙ ap (λ k. W * 2 ^ base % k) b-is ∙ mul-mod-mul W D (2 ^ base) dpos (two-pow-pos base) in
+  let rD : r < D = omega only (r-is, mod-lt W dpos) in
+  let mag = known.if-up.value-field-0 in
+  let sign = known.if-up.value-field-1 in
+  let σ = cond up (not s) s in
+  let mw : (cond up (B - A % B) (A % B) ≡ mag * 2 ^ base) × (sign ≡ cond σ (2 ^ 31) 0) × (mag * 2 ≤ D) =
+    elim known.if-up.branch [
+      | inl way ↦
+          let hiD : D ≤ r * 2 =
+            elim uw [
+              | inl a ↦ elim a.1 [ | inl g ↦ omega only (g) | inr e ↦ omega only (e.0) ]
+              | inr a ↦ absurd (true≢false (sym way.if-up.is ∙ a.0))
+            ] in
+          (ap (λ u. cond u (B - A % B) (A % B)) way.if-up.is
+             ∙ ap (λ k. k - A % B) b-is ∙ ap (λ k. D * 2 ^ base - k) m-is
+             ∙ sub-mul D (W % D) (2 ^ base) (omega only (r-is, rD))
+             ∙ ap (λ k. (D - k) * 2 ^ base) (sym r-is) ∙ ap (λ k. k * 2 ^ base) (sym way.value-field-0-is),
+           way.value-field-1-is ∙ ap (λ k. bit_xor k 2147483648) sx-is ∙ xor-sign s
+             ∙ ap (λ u. cond (cond u (not s) s) (2 ^ 31) 0) (sym way.if-up.is),
+           omega only (hiD, way.value-field-0-is, rD))
+      | inr way ↦
+          let loD : r * 2 ≤ D =
+            elim uw [
+              | inl a ↦ absurd (true≢false (sym a.0 ∙ way.if-up.is))
+              | inr a ↦ a.1
+            ] in
+          (ap (λ u. cond u (B - A % B) (A % B)) way.if-up.is
+             ∙ m-is ∙ ap (λ k. k * 2 ^ base) (sym r-is ∙ sym way.value-field-0-is),
+           way.value-field-1-is ∙ sx-is ∙ ap (λ u. cond (cond u (not s) s) (2 ^ 31) 0) (sym way.if-up.is),
+           omega only (loD, way.value-field-0-is))
+    ] in
+  let (v-is, sg-is, m2) = mw in
+  let short : mag < 2 ^ 24 = omega only (m2, dlt) in
+  let pm : 0 < mag = omega only (known.if-mag-eq0.is) in
+  let width = known.leading_zeros.ensures.value.above_one pm in
+  let lo : 2 ^ log2 mag ≤ mag = log2_self-le mag pm in
+  let l24 : log2 mag < 24 = lt_of_pow-lt (log2 mag) 24 (omega only (lo, short)) in
+  let log-is : known.log.result ≡ log2 mag = omega only (known.log.is, width) in
+  let h = known.if-base-room.shift in
+  let room-is : known.room.result ≡ 23 - log2 mag = known.room.is ∙ ap (λ n. 23 - n) log-is in
+  let way : ((h ≡ base) × (base < 23 - log2 mag)) ⊎ ((h ≡ 23 - log2 mag) × (23 - log2 mag ≤ base)) =
+    elim known.if-base-room.branch [
+      | inl way ↦ inl (way.shift-is, omega only (room-is, way.if-base-room.is))
+      | inr way ↦ inr (way.shift-is ∙ room-is, omega only (room-is, way.if-base-room.is))
+    ] in
+  let (Q, K, val, bnd, pat) = repack σ mag base h pm short ble way in
+  let rr = odd 24 σ Q K 149 in
+  let r-is : of_bits binary32 (sign + known.bits.result) ≡ rr =
+    ap (λ n. of_bits binary32 (n + known.bits.result)) sg-is ∙ ap (λ n. of_bits binary32 (cond σ (2 ^ 31) 0 + n)) known.bits.is
+      ∙ pat in
+  let fr : T (fits binary32 rr) = subst (λ z. T (fits binary32 z)) r-is (of_bits-fits binary32 (sign + known.bits.result)) in
+  let hr : HasValue rr σ (mag * 2 ^ base) (2 ^ 149) = subst (λ v. HasValue rr σ v (2 ^ 149)) val (odd_sign 24 σ Q K 149) in
+  ap canonicalize (known.from_bits-2.ensures.value ∙ r-is) ∙ canon-odd σ Q K
+    ∙ sym (rmd-is x y s (leb (2 ^ 31) by) A B up mag base rr pB hx hy c-is v-is short ble fr hr)
+
+pub remainders-remquof-returns-then-mag-eq0-clause-unnamed-2 {𝓁} : remainders-remquof-returns-then-mag-eq0-clause-unnamed-2-goal {𝓁}
+remainders-remquof-returns-then-mag-eq0-clause-unnamed-2 known =
+  let bx = known.to_bits-ix.result in
+  let x = known.args.x in
+  let y = known.args.y in
+  let back-x : of_bits binary32 bx ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary32 x known.ranges.x.0) in
+  let ux-is : known.ux.result ≡ bx % 2 ^ 31 = known.ux.is ∙ low-mask 31 bx in
+  let by = known.to_bits-iy.result in
+  let back-y : of_bits binary32 by ≡ y = rw known.to_bits-iy.ensures.value (of_bits-to_bits binary32 y known.ranges.y.0) in
+  let uy-is : known.uy.result ≡ by % 2 ^ 31 = known.uy.is ∙ low-mask 31 by in
+  let smx = known.to_bits-ix.range in
+  let smy = known.to_bits-iy.range in
+  let fx : bx % 2 ^ 31 < 2139095040 =
+    omega only (ux-is, known.if-ux-gt2139095040.is, known.if-ux-eq2139095040.is) in
+  let fy : by % 2 ^ 31 < 2139095040 =
+    omega only (uy-is, known.if-uy-gt2139095040.is, known.if-uy-eq2139095040.is) in
+  let py : 0 < by % 2 ^ 31 = omega only (uy-is, known.if-uy-eq0.is) in
+  let num = known.sig_expf-num.result.0 in
+  let div = known.sig_expf-div.result.0 in
+  let ex = known.sig_expf-num.result.1 in
+  let ey = known.sig_expf-div.result.1 in
+  let s = leb (2 ^ 31) bx in
+  let nx = sig (bx % 2 ^ 31) in
+  let ny = sig (by % 2 ^ 31) in
+  let kx = bx % 2 ^ 31 / 2 ^ 23 - 1 in
+  let ky = by % 2 ^ 31 / 2 ^ 23 - 1 in
+  let n-is : num ≡ nx = known.sig_expf-num.ensures.value ∙ ap sig ux-is in
+  let d-is : div ≡ ny = known.sig_expf-div.ensures.value ∙ ap sig uy-is in
+  let x-is : ex ≡ kx = known.sig_expf-num.ensures.unnamed-2 ∙ ap (λ u. u / 2 ^ 23 - 1) ux-is in
+  let y-is : ey ≡ ky = known.sig_expf-div.ensures.unnamed-2 ∙ ap (λ u. u / 2 ^ 23 - 1) uy-is in
+  let A = nx * 2 ^ kx in
+  let B = ny * 2 ^ ky in
+  let pB : 0 < B = mul-pos (sig-pos (by % 2 ^ 31) py) (two-pow-pos ky) in
+  let hx = hx-is bx by smx smy x y back-x back-y fx fy py in
+  let hy = hy-is bx by smx smy x y back-x back-y fx fy py in
+  let sx-is : known.sx.result ≡ cond s (2 ^ 31) 0 = known.sx.is ∙ sign-bits bx smx in
+  let D = known.if-ex-ey-2.value-field-0 in
+  let base = known.if-ex-ey-2.value-field-1 in
+  let tw = known.if-ex-ey-2.value-field-2 in
+  let frame : (W : ℕ) × (A ≡ W * 2 ^ base) × (B ≡ D * 2 ^ base) × (tw ≡ W % (2 * D)) × (D < 2 ^ 25) × (0 < D)
+      × (base ≤ 253) × (known.if-ex-ey-2.value-field-3 ≡ W / (2 * D) % 2 ^ 32) =
+    elim known.if-ex-ey-2.branch [
+      | inl way ↦
+          let le : ky ≤ kx = omega only (way.if-ex-ey-2.is, x-is, y-is) in
+          let W = nx * 2 ^ (kx - ky) in
+          let dD : D ≡ ny = way.value-field-0-is ∙ d-is in
+          let bk : base ≡ ky = way.value-field-1-is ∙ y-is in
+          let dlt : D < 2 ^ 24 = omega only (dD, sig-below (by % 2 ^ 31)) in
+          let mod2 : div * 2 ^ 1 % 2 ^ 32 ≡ 2 * D = omega only (dD, d-is, dlt) in
+          (W, pow-split nx kx ky le ∙ ap (λ k. W * 2 ^ k) (sym bk),
+            ap (λ k. k * 2 ^ ky) (sym dD) ∙ ap (λ k. D * 2 ^ k) (sym bk),
+            way.value-field-2-is ∙ way.reduce_quof-t.ensures.value ∙ ap (λ k. k * 2 ^ (ex - ey) % (div * 2 ^ 1 % 2 ^ 32)) n-is
+              ∙ ap (λ k. nx * 2 ^ (k - ey) % (div * 2 ^ 1 % 2 ^ 32)) x-is
+              ∙ ap (λ k. nx * 2 ^ (kx - k) % (div * 2 ^ 1 % 2 ^ 32)) y-is ∙ ap (λ k. W % k) mod2,
+            omega only (dlt), omega only (dD, sig-pos (by % 2 ^ 31) py), omega only (bk, fy),
+            way.value-field-3-is ∙ way.reduce_quof-t.ensures.unnamed-2
+              ∙ ap (λ k. k * 2 ^ (ex - ey) / (div * 2 ^ 1 % 2 ^ 32) % 2 ^ 32) n-is
+              ∙ ap (λ k. nx * 2 ^ (k - ey) / (div * 2 ^ 1 % 2 ^ 32) % 2 ^ 32) x-is
+              ∙ ap (λ k. nx * 2 ^ (kx - k) / (div * 2 ^ 1 % 2 ^ 32) % 2 ^ 32) y-is ∙ ap (λ k. W / k % 2 ^ 32) mod2)
+      | inr way ↦
+          let kyk : ky ≡ suc kx = omega only (way.if-ex-ey-2.is, known.if-ex-ey.is, x-is, y-is) in
+          let normal : 2 ^ 23 ≤ ny = sig-normal (by % 2 ^ 31) (omega only (kyk)) in
+          let dD : D ≡ 2 * ny = way.value-field-0-is ∙ omega only (d-is, sig-below (by % 2 ^ 31)) in
+          let bk : base ≡ kx = way.value-field-1-is ∙ x-is in
+          let t : B ≡ 2 * ny * 2 ^ kx = ap (λ k. ny * 2 ^ k) kyk ∙ ap (λ k. ny * k) (pow-suc 2 kx) ∙ omega only in
+          let small : nx < 2 * D = omega only (dD, normal, sig-below (bx % 2 ^ 31)) in
+          (nx, ap (λ k. nx * 2 ^ k) (sym bk), t ∙ ap (λ k. k * 2 ^ kx) (sym dD) ∙ ap (λ k. D * 2 ^ k) (sym bk),
+            way.value-field-2-is ∙ n-is ∙ sym (mod-eq_of_lt small),
+            omega only (dD, sig-below (by % 2 ^ 31)), omega only (dD, normal), omega only (bk, kyk, fy),
+            way.value-field-3-is ∙ sym (ap (λ k. k % 2 ^ 32) (div-eq_of_lt small)))
+    ] in
+  let (W, a-is, b-is, tw-is, dlt, dpos, ble, hq-is) = frame in
+  let r = known.if-odd.r in
+  let o = known.odd.result in
+  let up = known.after-if-r-b.up in
+  let ow : ((o ≡ true) × (r ≡ tw - D)) ⊎ ((o ≡ false) × (r ≡ tw)) =
+    elim known.if-odd.branch [
+      | inl way ↦ inl (way.if-odd.is, way.r-is ∙ way.r.is)
+      | inr way ↦ inr (way.if-odd.is, way.r-is)
+    ] in
+  let uw : ((up ≡ true) × ((D < r * 2) ⊎ ((r * 2 ≡ D) × (o ≡ true))))
+      ⊎ ((up ≡ false) × (r * 2 ≤ D) × ((¬ (r * 2 ≡ D)) ⊎ (o ≡ false))) =
+    elim known.after-if-r-b.branch [
+      | inl way ↦
+          inl (way.up-is,
+            elim way.after-if-r-b-2.branch [
+              | inl w ↦ inl w.if-r-b.is
+              | inr w ↦ inr (w.if-r-b-else-r-b.is, w.if-odd-then-r-b.is)
+            ])
+      | inr way ↦
+          inr (way.up-is, way.if-r-b.is,
+            elim way.not-then-r-b.branch [
+              | inl w ↦ inl w.if-r-b-else-r-b.is
+              | inr w ↦ inr w.if-odd-then-r-b.is
+            ])
+    ] in
+  let (r-is, c-W) = halves W D tw r o up dpos tw-is known.odd.is ow uw in
+  let ad : A * D ≡ W * B = omega only (ap (λ k. k * D) a-is, ap (λ k. W * k) b-is) in
+  let q-is : A / B ≡ W / D =
+    ap (λ k. k / B) (sym (mul-one A)) ∙ same_quotient A W 1 B D pB dpos ad ∙ ap (λ k. k / D) (mul-one W) in
+  let c-is : ltb (A / B) (closest A B) ≡ up =
+    ap (λ k. ltb k (closest A B)) q-is ∙ ap (λ k. ltb (W / D) k) (closest-scale A B W D pB dpos ad) ∙ c-W in
+  let m-is : A % B ≡ W % D * 2 ^ base =
+    ap (λ k. k % B) a-is ∙ ap (λ k. W * 2 ^ base % k) b-is ∙ mul-mod-mul W D (2 ^ base) dpos (two-pow-pos base) in
+  let rD : r < D = omega only (r-is, mod-lt W dpos) in
+  let mag = known.if-up.value-field-0 in
+  let sign = known.if-up.value-field-1 in
+  let σ = cond up (not s) s in
+  let mw : (cond up (B - A % B) (A % B) ≡ mag * 2 ^ base) × (sign ≡ cond σ (2 ^ 31) 0) × (mag * 2 ≤ D) =
+    elim known.if-up.branch [
+      | inl way ↦
+          let hiD : D ≤ r * 2 =
+            elim uw [
+              | inl a ↦ elim a.1 [ | inl g ↦ omega only (g) | inr e ↦ omega only (e.0) ]
+              | inr a ↦ absurd (true≢false (sym way.if-up.is ∙ a.0))
+            ] in
+          (ap (λ u. cond u (B - A % B) (A % B)) way.if-up.is
+             ∙ ap (λ k. k - A % B) b-is ∙ ap (λ k. D * 2 ^ base - k) m-is
+             ∙ sub-mul D (W % D) (2 ^ base) (omega only (r-is, rD))
+             ∙ ap (λ k. (D - k) * 2 ^ base) (sym r-is) ∙ ap (λ k. k * 2 ^ base) (sym way.value-field-0-is),
+           way.value-field-1-is ∙ ap (λ k. bit_xor k 2147483648) sx-is ∙ xor-sign s
+             ∙ ap (λ u. cond (cond u (not s) s) (2 ^ 31) 0) (sym way.if-up.is),
+           omega only (hiD, way.value-field-0-is, rD))
+      | inr way ↦
+          let loD : r * 2 ≤ D =
+            elim uw [
+              | inl a ↦ absurd (true≢false (sym a.0 ∙ way.if-up.is))
+              | inr a ↦ a.1
+            ] in
+          (ap (λ u. cond u (B - A % B) (A % B)) way.if-up.is
+             ∙ m-is ∙ ap (λ k. k * 2 ^ base) (sym r-is ∙ sym way.value-field-0-is),
+           way.value-field-1-is ∙ sx-is ∙ ap (λ u. cond (cond u (not s) s) (2 ^ 31) 0) (sym way.if-up.is),
+           omega only (loD, way.value-field-0-is))
+    ] in
+  let (v-is, sg-is, m2) = mw in
+  let t = leb (2 ^ 31) by in
+  let sy-is : known.sy.result ≡ cond t (2 ^ 31) 0 = known.sy.is ∙ sign-bits by smy in
+  let par : W / D ≡ 2 * (W / (2 * D)) + cond o 1 0 = parity W D tw o dpos tw-is known.odd.is in
+  let cl : closest W D ≡ W / D + cond up 1 0 = closest-up W D up dpos c-W in
+  let hq = known.if-ex-ey-2.value-field-3 in
+  let low = known.if-odd-2.low in
+  let low-mod : low % 2 ^ 31 ≡ W / D % 2 ^ 31 =
+    elim known.if-odd-2.branch [
+      | inl way ↦
+          let oc : ◌≡◌ {A = ℕ} (cond o 1 0) 1 = ap (λ u. cond u 1 0) way.if-odd-2.is in
+          omega only (way.low-is, way.low.is, hq-is, par, oc)
+      | inr way ↦
+          let oc : ◌≡◌ {A = ℕ} (cond o 1 0) 0 = ap (λ u. cond u 1 0) way.if-odd-2.is in
+          omega only (way.low-is, way.low.is, hq-is, par, oc)
+    ] in
+  let part-is : known.part.result ≡ low % 2 ^ 31 = known.part.is ∙ low-mask 31 low in
+  let kept-is : known.kept.result ≡ known.if-up-2.count % 2 ^ 31 = known.kept.is ∙ low-mask 31 known.if-up-2.count in
+  let kept-cl : known.kept.result ≡ closest W D % 2 ^ 31 =
+    elim known.if-up-2.branch [
+      | inl way ↦
+          let uc : ◌≡◌ {A = ℕ} (cond up 1 0) 1 = ap (λ u. cond u 1 0) way.if-up-2.is in
+          omega only (kept-is, way.count-is, way.count.is, part-is, low-mod, cl, uc)
+      | inr way ↦
+          let uc : ◌≡◌ {A = ℕ} (cond up 1 0) 0 = ap (λ u. cond u 1 0) way.if-up-2.is in
+          omega only (kept-is, way.count-is, part-is, low-mod, cl, uc)
+    ] in
+  let cs : closest A B ≡ closest W D = closest-scale A B W D pB dpos ad in
+  let kk = known.kept.result in
+  let quo-v : known.if-sx-sy.quo ≡ signed (cond s (not t) t) kk =
+    elim known.if-sx-sy.branch [
+      | inl way ↦
+          way.quo-is ∙ way.quo.is ∙ ap (λ c. signed c kk) (sym (sign-same s t (sym sx-is ∙ way.if-sx-sy.is ∙ sy-is)))
+      | inr way ↦
+          way.quo-is ∙ way.quo.is
+            ∙ ap (λ c. signed c kk) (sym (sign-apart s t (λ e. way.if-sx-sy.is (sx-is ∙ e ∙ sym sy-is))))
+    ] in
+  quo-v ∙ ap (λ k. signed (cond s (not t) t) k) (kept-cl ∙ ap (λ c. c % 2 ^ 31) (sym cs))
+    ∙ sym (quo-is x y s t A B pB hx hy)
+
+pub remainders-remquof-returns-clause-unnamed-2 {𝓁} : remainders-remquof-returns-clause-unnamed-2-goal {𝓁}
+remainders-remquof-returns-clause-unnamed-2 known =
+  let bx = known.to_bits-ix.result in
+  let x = known.args.x in
+  let y = known.args.y in
+  let back-x : of_bits binary32 bx ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary32 x known.ranges.x.0) in
+  let ux-is : known.ux.result ≡ bx % 2 ^ 31 = known.ux.is ∙ low-mask 31 bx in
+  let by = known.to_bits-iy.result in
+  let back-y : of_bits binary32 by ≡ y = rw known.to_bits-iy.ensures.value (of_bits-to_bits binary32 y known.ranges.y.0) in
+  let uy-is : known.uy.result ≡ by % 2 ^ 31 = known.uy.is ∙ low-mask 31 by in
+  let smx = known.to_bits-ix.range in
+  let smy = known.to_bits-iy.range in
+  let fx : bx % 2 ^ 31 < 2139095040 =
+    omega only (ux-is, known.if-ux-gt2139095040.is, known.if-ux-eq2139095040.is) in
+  let fy : by % 2 ^ 31 < 2139095040 =
+    omega only (uy-is, known.if-uy-gt2139095040.is, known.if-uy-eq2139095040.is) in
+  let py : 0 < by % 2 ^ 31 = omega only (uy-is, known.if-uy-eq0.is) in
+  let num = known.sig_expf-num.result.0 in
+  let div = known.sig_expf-div.result.0 in
+  let ex = known.sig_expf-num.result.1 in
+  let ey = known.sig_expf-div.result.1 in
+  let s = leb (2 ^ 31) bx in
+  let nx = sig (bx % 2 ^ 31) in
+  let ny = sig (by % 2 ^ 31) in
+  let kx = bx % 2 ^ 31 / 2 ^ 23 - 1 in
+  let ky = by % 2 ^ 31 / 2 ^ 23 - 1 in
+  let n-is : num ≡ nx = known.sig_expf-num.ensures.value ∙ ap sig ux-is in
+  let d-is : div ≡ ny = known.sig_expf-div.ensures.value ∙ ap sig uy-is in
+  let x-is : ex ≡ kx = known.sig_expf-num.ensures.unnamed-2 ∙ ap (λ u. u / 2 ^ 23 - 1) ux-is in
+  let y-is : ey ≡ ky = known.sig_expf-div.ensures.unnamed-2 ∙ ap (λ u. u / 2 ^ 23 - 1) uy-is in
+  let A = nx * 2 ^ kx in
+  let B = ny * 2 ^ ky in
+  let pB : 0 < B = mul-pos (sig-pos (by % 2 ^ 31) py) (two-pow-pos ky) in
+  let hx = hx-is bx by smx smy x y back-x back-y fx fy py in
+  let hy = hy-is bx by smx smy x y back-x back-y fx fy py in
+  let sx-is : known.sx.result ≡ cond s (2 ^ 31) 0 = known.sx.is ∙ sign-bits bx smx in
+  let D = known.if-ex-ey-2.value-field-0 in
+  let base = known.if-ex-ey-2.value-field-1 in
+  let tw = known.if-ex-ey-2.value-field-2 in
+  let frame : (W : ℕ) × (A ≡ W * 2 ^ base) × (B ≡ D * 2 ^ base) × (tw ≡ W % (2 * D)) × (D < 2 ^ 25) × (0 < D)
+      × (base ≤ 253) × (known.if-ex-ey-2.value-field-3 ≡ W / (2 * D) % 2 ^ 32) =
+    elim known.if-ex-ey-2.branch [
+      | inl way ↦
+          let le : ky ≤ kx = omega only (way.if-ex-ey-2.is, x-is, y-is) in
+          let W = nx * 2 ^ (kx - ky) in
+          let dD : D ≡ ny = way.value-field-0-is ∙ d-is in
+          let bk : base ≡ ky = way.value-field-1-is ∙ y-is in
+          let dlt : D < 2 ^ 24 = omega only (dD, sig-below (by % 2 ^ 31)) in
+          let mod2 : div * 2 ^ 1 % 2 ^ 32 ≡ 2 * D = omega only (dD, d-is, dlt) in
+          (W, pow-split nx kx ky le ∙ ap (λ k. W * 2 ^ k) (sym bk),
+            ap (λ k. k * 2 ^ ky) (sym dD) ∙ ap (λ k. D * 2 ^ k) (sym bk),
+            way.value-field-2-is ∙ way.reduce_quof-t.ensures.value ∙ ap (λ k. k * 2 ^ (ex - ey) % (div * 2 ^ 1 % 2 ^ 32)) n-is
+              ∙ ap (λ k. nx * 2 ^ (k - ey) % (div * 2 ^ 1 % 2 ^ 32)) x-is
+              ∙ ap (λ k. nx * 2 ^ (kx - k) % (div * 2 ^ 1 % 2 ^ 32)) y-is ∙ ap (λ k. W % k) mod2,
+            omega only (dlt), omega only (dD, sig-pos (by % 2 ^ 31) py), omega only (bk, fy),
+            way.value-field-3-is ∙ way.reduce_quof-t.ensures.unnamed-2
+              ∙ ap (λ k. k * 2 ^ (ex - ey) / (div * 2 ^ 1 % 2 ^ 32) % 2 ^ 32) n-is
+              ∙ ap (λ k. nx * 2 ^ (k - ey) / (div * 2 ^ 1 % 2 ^ 32) % 2 ^ 32) x-is
+              ∙ ap (λ k. nx * 2 ^ (kx - k) / (div * 2 ^ 1 % 2 ^ 32) % 2 ^ 32) y-is ∙ ap (λ k. W / k % 2 ^ 32) mod2)
+      | inr way ↦
+          let kyk : ky ≡ suc kx = omega only (way.if-ex-ey-2.is, known.if-ex-ey.is, x-is, y-is) in
+          let normal : 2 ^ 23 ≤ ny = sig-normal (by % 2 ^ 31) (omega only (kyk)) in
+          let dD : D ≡ 2 * ny = way.value-field-0-is ∙ omega only (d-is, sig-below (by % 2 ^ 31)) in
+          let bk : base ≡ kx = way.value-field-1-is ∙ x-is in
+          let t : B ≡ 2 * ny * 2 ^ kx = ap (λ k. ny * 2 ^ k) kyk ∙ ap (λ k. ny * k) (pow-suc 2 kx) ∙ omega only in
+          let small : nx < 2 * D = omega only (dD, normal, sig-below (bx % 2 ^ 31)) in
+          (nx, ap (λ k. nx * 2 ^ k) (sym bk), t ∙ ap (λ k. k * 2 ^ kx) (sym dD) ∙ ap (λ k. D * 2 ^ k) (sym bk),
+            way.value-field-2-is ∙ n-is ∙ sym (mod-eq_of_lt small),
+            omega only (dD, sig-below (by % 2 ^ 31)), omega only (dD, normal), omega only (bk, kyk, fy),
+            way.value-field-3-is ∙ sym (ap (λ k. k % 2 ^ 32) (div-eq_of_lt small)))
+    ] in
+  let (W, a-is, b-is, tw-is, dlt, dpos, ble, hq-is) = frame in
+  let r = known.if-odd.r in
+  let o = known.odd.result in
+  let up = known.after-if-r-b.up in
+  let ow : ((o ≡ true) × (r ≡ tw - D)) ⊎ ((o ≡ false) × (r ≡ tw)) =
+    elim known.if-odd.branch [
+      | inl way ↦ inl (way.if-odd.is, way.r-is ∙ way.r.is)
+      | inr way ↦ inr (way.if-odd.is, way.r-is)
+    ] in
+  let uw : ((up ≡ true) × ((D < r * 2) ⊎ ((r * 2 ≡ D) × (o ≡ true))))
+      ⊎ ((up ≡ false) × (r * 2 ≤ D) × ((¬ (r * 2 ≡ D)) ⊎ (o ≡ false))) =
+    elim known.after-if-r-b.branch [
+      | inl way ↦
+          inl (way.up-is,
+            elim way.after-if-r-b-2.branch [
+              | inl w ↦ inl w.if-r-b.is
+              | inr w ↦ inr (w.if-r-b-else-r-b.is, w.if-odd-then-r-b.is)
+            ])
+      | inr way ↦
+          inr (way.up-is, way.if-r-b.is,
+            elim way.not-then-r-b.branch [
+              | inl w ↦ inl w.if-r-b-else-r-b.is
+              | inr w ↦ inr w.if-odd-then-r-b.is
+            ])
+    ] in
+  let (r-is, c-W) = halves W D tw r o up dpos tw-is known.odd.is ow uw in
+  let ad : A * D ≡ W * B = omega only (ap (λ k. k * D) a-is, ap (λ k. W * k) b-is) in
+  let q-is : A / B ≡ W / D =
+    ap (λ k. k / B) (sym (mul-one A)) ∙ same_quotient A W 1 B D pB dpos ad ∙ ap (λ k. k / D) (mul-one W) in
+  let c-is : ltb (A / B) (closest A B) ≡ up =
+    ap (λ k. ltb k (closest A B)) q-is ∙ ap (λ k. ltb (W / D) k) (closest-scale A B W D pB dpos ad) ∙ c-W in
+  let m-is : A % B ≡ W % D * 2 ^ base =
+    ap (λ k. k % B) a-is ∙ ap (λ k. W * 2 ^ base % k) b-is ∙ mul-mod-mul W D (2 ^ base) dpos (two-pow-pos base) in
+  let rD : r < D = omega only (r-is, mod-lt W dpos) in
+  let mag = known.if-up.value-field-0 in
+  let sign = known.if-up.value-field-1 in
+  let σ = cond up (not s) s in
+  let mw : (cond up (B - A % B) (A % B) ≡ mag * 2 ^ base) × (sign ≡ cond σ (2 ^ 31) 0) × (mag * 2 ≤ D) =
+    elim known.if-up.branch [
+      | inl way ↦
+          let hiD : D ≤ r * 2 =
+            elim uw [
+              | inl a ↦ elim a.1 [ | inl g ↦ omega only (g) | inr e ↦ omega only (e.0) ]
+              | inr a ↦ absurd (true≢false (sym way.if-up.is ∙ a.0))
+            ] in
+          (ap (λ u. cond u (B - A % B) (A % B)) way.if-up.is
+             ∙ ap (λ k. k - A % B) b-is ∙ ap (λ k. D * 2 ^ base - k) m-is
+             ∙ sub-mul D (W % D) (2 ^ base) (omega only (r-is, rD))
+             ∙ ap (λ k. (D - k) * 2 ^ base) (sym r-is) ∙ ap (λ k. k * 2 ^ base) (sym way.value-field-0-is),
+           way.value-field-1-is ∙ ap (λ k. bit_xor k 2147483648) sx-is ∙ xor-sign s
+             ∙ ap (λ u. cond (cond u (not s) s) (2 ^ 31) 0) (sym way.if-up.is),
+           omega only (hiD, way.value-field-0-is, rD))
+      | inr way ↦
+          let loD : r * 2 ≤ D =
+            elim uw [
+              | inl a ↦ absurd (true≢false (sym a.0 ∙ way.if-up.is))
+              | inr a ↦ a.1
+            ] in
+          (ap (λ u. cond u (B - A % B) (A % B)) way.if-up.is
+             ∙ m-is ∙ ap (λ k. k * 2 ^ base) (sym r-is ∙ sym way.value-field-0-is),
+           way.value-field-1-is ∙ sx-is ∙ ap (λ u. cond (cond u (not s) s) (2 ^ 31) 0) (sym way.if-up.is),
+           omega only (loD, way.value-field-0-is))
+    ] in
+  let (v-is, sg-is, m2) = mw in
+  let t = leb (2 ^ 31) by in
+  let sy-is : known.sy.result ≡ cond t (2 ^ 31) 0 = known.sy.is ∙ sign-bits by smy in
+  let par : W / D ≡ 2 * (W / (2 * D)) + cond o 1 0 = parity W D tw o dpos tw-is known.odd.is in
+  let cl : closest W D ≡ W / D + cond up 1 0 = closest-up W D up dpos c-W in
+  let hq = known.if-ex-ey-2.value-field-3 in
+  let low = known.if-odd-2.low in
+  let low-mod : low % 2 ^ 31 ≡ W / D % 2 ^ 31 =
+    elim known.if-odd-2.branch [
+      | inl way ↦
+          let oc : ◌≡◌ {A = ℕ} (cond o 1 0) 1 = ap (λ u. cond u 1 0) way.if-odd-2.is in
+          omega only (way.low-is, way.low.is, hq-is, par, oc)
+      | inr way ↦
+          let oc : ◌≡◌ {A = ℕ} (cond o 1 0) 0 = ap (λ u. cond u 1 0) way.if-odd-2.is in
+          omega only (way.low-is, way.low.is, hq-is, par, oc)
+    ] in
+  let part-is : known.part.result ≡ low % 2 ^ 31 = known.part.is ∙ low-mask 31 low in
+  let kept-is : known.kept.result ≡ known.if-up-2.count % 2 ^ 31 = known.kept.is ∙ low-mask 31 known.if-up-2.count in
+  let kept-cl : known.kept.result ≡ closest W D % 2 ^ 31 =
+    elim known.if-up-2.branch [
+      | inl way ↦
+          let uc : ◌≡◌ {A = ℕ} (cond up 1 0) 1 = ap (λ u. cond u 1 0) way.if-up-2.is in
+          omega only (kept-is, way.count-is, way.count.is, part-is, low-mod, cl, uc)
+      | inr way ↦
+          let uc : ◌≡◌ {A = ℕ} (cond up 1 0) 0 = ap (λ u. cond u 1 0) way.if-up-2.is in
+          omega only (kept-is, way.count-is, part-is, low-mod, cl, uc)
+    ] in
+  let cs : closest A B ≡ closest W D = closest-scale A B W D pB dpos ad in
+  let kk = known.kept.result in
+  let quo-v : known.if-sx-sy.quo ≡ signed (cond s (not t) t) kk =
+    elim known.if-sx-sy.branch [
+      | inl way ↦
+          way.quo-is ∙ way.quo.is ∙ ap (λ c. signed c kk) (sym (sign-same s t (sym sx-is ∙ way.if-sx-sy.is ∙ sy-is)))
+      | inr way ↦
+          way.quo-is ∙ way.quo.is
+            ∙ ap (λ c. signed c kk) (sym (sign-apart s t (λ e. way.if-sx-sy.is (sx-is ∙ e ∙ sym sy-is))))
+    ] in
+  quo-v ∙ ap (λ k. signed (cond s (not t) t) k) (kept-cl ∙ ap (λ c. c % 2 ^ 31) (sym cs))
+    ∙ sym (quo-is x y s t A B pB hx hy)
+
+pub remainders-remquof-returns-then-ux-gt2139095040-clause-unnamed-2 {𝓁} : remainders-remquof-returns-then-ux-gt2139095040-clause-unnamed-2-goal {𝓁}
+remainders-remquof-returns-then-ux-gt2139095040-clause-unnamed-2 known =
+  let bx = known.to_bits-ix.result in
+  let x = known.args.x in
+  let y = known.args.y in
+  let back-x : of_bits binary32 bx ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary32 x known.ranges.x.0) in
+  let ux-is : known.ux.result ≡ bx % 2 ^ 31 = known.ux.is ∙ low-mask 31 bx in
+  let (a, q, p, xn) = nan-of bx known.to_bits-ix.range (omega only (ux-is, known.if-ux-gt2139095040.is)) in
+  let xe : x ≡ nan a q p = sym back-x ∙ xn in
+  sym (ap (λ z. quotient z y) xe)
+
+pub remainders-remquof-returns-then-uy-gt2139095040-clause-unnamed-2 {𝓁} : remainders-remquof-returns-then-uy-gt2139095040-clause-unnamed-2-goal {𝓁}
+remainders-remquof-returns-then-uy-gt2139095040-clause-unnamed-2 known =
+  let x = known.args.x in
+  let y = known.args.y in
+  let by = known.to_bits-iy.result in
+  let back-y : of_bits binary32 by ≡ y = rw known.to_bits-iy.ensures.value (of_bits-to_bits binary32 y known.ranges.y.0) in
+  let uy-is : known.uy.result ≡ by % 2 ^ 31 = known.uy.is ∙ low-mask 31 by in
+  let (a, q, p, yn) = nan-of by known.to_bits-iy.range (omega only (uy-is, known.if-uy-gt2139095040.is)) in
+  let ye : y ≡ nan a q p = sym back-y ∙ yn in
+  sym (ap (quotient x) ye ∙ quo-nan x a q p)
+
+pub remainders-remquof-returns-then-ux-eq2139095040-clause-unnamed-2 {𝓁} : remainders-remquof-returns-then-ux-eq2139095040-clause-unnamed-2-goal {𝓁}
+remainders-remquof-returns-then-ux-eq2139095040-clause-unnamed-2 known =
+  let bx = known.to_bits-ix.result in
+  let x = known.args.x in
+  let y = known.args.y in
+  let back-x : of_bits binary32 bx ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary32 x known.ranges.x.0) in
+  let ux-is : known.ux.result ≡ bx % 2 ^ 31 = known.ux.is ∙ low-mask 31 bx in
+  let xe : x ≡ inf (leb (2 ^ 31) bx) =
+    sym back-x ∙ inf-of bx known.to_bits-ix.range (sym ux-is ∙ known.if-ux-eq2139095040.is) in
+  sym (ap (λ z. quotient z y) xe)
+
+pub remainders-remquof-returns-then-uy-eq0-clause-unnamed-2 {𝓁} : remainders-remquof-returns-then-uy-eq0-clause-unnamed-2-goal {𝓁}
+remainders-remquof-returns-then-uy-eq0-clause-unnamed-2 known =
+  let bx = known.to_bits-ix.result in
+  let x = known.args.x in
+  let y = known.args.y in
+  let back-x : of_bits binary32 bx ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary32 x known.ranges.x.0) in
+  let ux-is : known.ux.result ≡ bx % 2 ^ 31 = known.ux.is ∙ low-mask 31 bx in
+  let by = known.to_bits-iy.result in
+  let back-y : of_bits binary32 by ≡ y = rw known.to_bits-iy.ensures.value (of_bits-to_bits binary32 y known.ranges.y.0) in
+  let uy-is : known.uy.result ≡ by % 2 ^ 31 = known.uy.is ∙ low-mask 31 by in
+  let fx : bx % 2 ^ 31 < 2139095040 =
+    omega only (ux-is, known.if-ux-gt2139095040.is, known.if-ux-eq2139095040.is) in
+  let o = odd 24 (leb (2 ^ 31) bx) (sig (bx % 2 ^ 31)) (bx % 2 ^ 31 / 2 ^ 23 - 1) 149 in
+  let xo : x ≡ o = sym back-x ∙ fin-odd bx known.to_bits-ix.range fx in
+  let ye : y ≡ fin (leb (2 ^ 31) by) 0 (pos 0) =
+    sym back-y ∙ zero-of by known.to_bits-iy.range (sym uy-is ∙ known.if-uy-eq0.is) in
+  sym (ap (λ z. quotient z y) xo ∙ ap (quotient o) ye ∙ quo-zero _ _ _ _)
+
+pub remainders-remquof-returns-then-uy-eq2139095040-clause-unnamed-2 {𝓁} : remainders-remquof-returns-then-uy-eq2139095040-clause-unnamed-2-goal {𝓁}
+remainders-remquof-returns-then-uy-eq2139095040-clause-unnamed-2 known =
+  let bx = known.to_bits-ix.result in
+  let x = known.args.x in
+  let y = known.args.y in
+  let back-x : of_bits binary32 bx ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary32 x known.ranges.x.0) in
+  let ux-is : known.ux.result ≡ bx % 2 ^ 31 = known.ux.is ∙ low-mask 31 bx in
+  let by = known.to_bits-iy.result in
+  let back-y : of_bits binary32 by ≡ y = rw known.to_bits-iy.ensures.value (of_bits-to_bits binary32 y known.ranges.y.0) in
+  let uy-is : known.uy.result ≡ by % 2 ^ 31 = known.uy.is ∙ low-mask 31 by in
+  let fx : bx % 2 ^ 31 < 2139095040 =
+    omega only (ux-is, known.if-ux-gt2139095040.is, known.if-ux-eq2139095040.is) in
+  let o = odd 24 (leb (2 ^ 31) bx) (sig (bx % 2 ^ 31)) (bx % 2 ^ 31 / 2 ^ 23 - 1) 149 in
+  let xo : x ≡ o = sym back-x ∙ fin-odd bx known.to_bits-ix.range fx in
+  let ye : y ≡ inf (leb (2 ^ 31) by) =
+    sym back-y ∙ inf-of by known.to_bits-iy.range (sym uy-is ∙ known.if-uy-eq2139095040.is) in
+  sym (ap (λ z. quotient z y) xo ∙ ap (quotient o) ye ∙ quo-inf _ _ _ _)
+
+pub remainders-remquof-returns-then-ex-ey-clause-unnamed-2 {𝓁} : remainders-remquof-returns-then-ex-ey-clause-unnamed-2-goal {𝓁}
+remainders-remquof-returns-then-ex-ey-clause-unnamed-2 known =
+  let bx = known.to_bits-ix.result in
+  let x = known.args.x in
+  let y = known.args.y in
+  let back-x : of_bits binary32 bx ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary32 x known.ranges.x.0) in
+  let ux-is : known.ux.result ≡ bx % 2 ^ 31 = known.ux.is ∙ low-mask 31 bx in
+  let by = known.to_bits-iy.result in
+  let back-y : of_bits binary32 by ≡ y = rw known.to_bits-iy.ensures.value (of_bits-to_bits binary32 y known.ranges.y.0) in
+  let uy-is : known.uy.result ≡ by % 2 ^ 31 = known.uy.is ∙ low-mask 31 by in
+  let smx = known.to_bits-ix.range in
+  let smy = known.to_bits-iy.range in
+  let fx : bx % 2 ^ 31 < 2139095040 =
+    omega only (ux-is, known.if-ux-gt2139095040.is, known.if-ux-eq2139095040.is) in
+  let fy : by % 2 ^ 31 < 2139095040 =
+    omega only (uy-is, known.if-uy-gt2139095040.is, known.if-uy-eq2139095040.is) in
+  let py : 0 < by % 2 ^ 31 = omega only (uy-is, known.if-uy-eq0.is) in
+  let num = known.sig_expf-num.result.0 in
+  let div = known.sig_expf-div.result.0 in
+  let ex = known.sig_expf-num.result.1 in
+  let ey = known.sig_expf-div.result.1 in
+  let s = leb (2 ^ 31) bx in
+  let nx = sig (bx % 2 ^ 31) in
+  let ny = sig (by % 2 ^ 31) in
+  let kx = bx % 2 ^ 31 / 2 ^ 23 - 1 in
+  let ky = by % 2 ^ 31 / 2 ^ 23 - 1 in
+  let n-is : num ≡ nx = known.sig_expf-num.ensures.value ∙ ap sig ux-is in
+  let d-is : div ≡ ny = known.sig_expf-div.ensures.value ∙ ap sig uy-is in
+  let x-is : ex ≡ kx = known.sig_expf-num.ensures.unnamed-2 ∙ ap (λ u. u / 2 ^ 23 - 1) ux-is in
+  let y-is : ey ≡ ky = known.sig_expf-div.ensures.unnamed-2 ∙ ap (λ u. u / 2 ^ 23 - 1) uy-is in
+  let A = nx * 2 ^ kx in
+  let B = ny * 2 ^ ky in
+  let pB : 0 < B = mul-pos (sig-pos (by % 2 ^ 31) py) (two-pow-pos ky) in
+  let hx = hx-is bx by smx smy x y back-x back-y fx fy py in
+  let hy = hy-is bx by smx smy x y back-x back-y fx fy py in
+  let lt : kx + 2 ≤ ky = omega only (x-is, y-is, known.if-ex-ey.is) in
+  let normal : 2 ^ 23 ≤ ny = sig-normal (by % 2 ^ 31) (omega only (lt)) in
+  let twice : 2 * A < B =
+    let a1 : nx * 2 ^ kx < 2 ^ 24 * 2 ^ kx = mul-lt-mul_of_pos_right (sig-below (bx % 2 ^ 31)) (two-pow-pos kx) in
+    let sw : 25 + kx ≡ 23 + (kx + 2) = omega only in
+    let b1 : 2 ^ 25 * 2 ^ kx ≡ 2 ^ 23 * 2 ^ (kx + 2) = sym (pow-add 2 25 kx) ∙ ap (λ n. 2 ^ n) sw ∙ pow-add 2 23 (kx + 2) in
+    let c1 : 2 ^ 23 * 2 ^ (kx + 2) ≤ 2 ^ 23 * 2 ^ ky =
+      mul-le-mul_left (2 ^ 23) (pow-le-pow_right {n = 2} omega {i = kx + 2} {j = ky} lt) in
+    let d1 : 2 ^ 23 * 2 ^ ky ≤ ny * 2 ^ ky = native.Nat.mul-le-mul_right (2 ^ ky) normal in
+    omega only (a1, b1, c1, d1) in
+  let below : A < B = omega only (twice) in
+  let t = leb (2 ^ 31) by in
+  let cz : closest A B % 2 ^ 31 ≡ 0 = ap (λ c. c % 2 ^ 31) (even-zero A B (omega only (twice)) below) in
+  sym (quo-is x y s t A B pB hx hy ∙ ap (λ k. signed (cond s (not t) t) k) cz ∙ signed-zero (cond s (not t) t))

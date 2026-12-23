@@ -1,0 +1,171 @@
+-- Copyright 2026 The libm-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The answers for rintf and roundf, by the bits of the float.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Rounding32 ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, bit_or, suc, zero
+from Rattle.libm.crate.needs use
+    rounding-rintf-returns-goal, rounding-rintf-returns-then-field-ge127-goal,
+    rounding-rintf-returns-then-field-ge150-goal, rounding-rintf-returns-then-ix-ne0-goal, rounding-roundf-returns-goal,
+    rounding-roundf-returns-then-field-eq126-goal, rounding-roundf-returns-then-field-ge127-goal,
+    rounding-roundf-returns-then-field-ge150-goal
+from Rattle.libm.crate.proofs.Fields use low-mask, sign-or, top-bit
+from Rattle.libm.crate.proofs.Whole32 use field-is, mask-is, mask-pow
+from Rattle.libm.crate.proofs.Ties32 use
+    away-half, away-mid, away-tiny, even-half-one, even-half-zero, even-mid, even-tiny, finish-t, half-mask, tie-big,
+    tie-special
+from RattleGenerated.Prelude use Bool, cond, false, true, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≡◌, ◌≤◌
+from RattleGenerated.Prelude use inl, inr, ◌⊎◌
+from RattleIeee.Arithmetic use Rounding, ties_away, ties_even, to_whole
+from RattleIeee.Bits use of_bits
+from RattleIeee.Float use Float, binary32, canonicalize
+from RattleSep.Proofs.Ieee.Bits use of_bits-to_bits
+from native.Bits use bit_and-bit_not-two-pow-sub-one, bit_and-two-pow, bit_and-two-pow-sub-one, test_bit, two-pow-pos
+from native.Bool use leb
+from native.Nat use mod-lt
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+mod _ (r : Rounding) (b : ℕ) (small : b < 2 ^ 32) (x : Float) (back : of_bits binary32 b ≡ x) where
+  -- From 2 ^ 23 on, and for the infinities and NaNs, x is its own whole part.
+  pub tie-x-whole : 150 ≤ b % 2 ^ 31 / 2 ^ 23 → canonicalize x ≡ to_whole r binary32 x
+  tie-x-whole big =
+      let below : b % 2 ^ 31 / 2 ^ 23 < 256 = omega only (mod-lt b (two-pow-pos 31)) in
+      let cases : (b % 2 ^ 31 / 2 ^ 23 ≡ 255) ⊎ (b % 2 ^ 31 / 2 ^ 23 < 255) = omega only (below) in
+      elim cases [
+        | inl ones ↦ subst (λ y. canonicalize y ≡ to_whole r binary32 y) back (tie-special b small r ones)
+        | inr finite ↦
+            let k = b % 2 ^ 31 / 2 ^ 23 - 1 in
+            let field : b % 2 ^ 31 / 2 ^ 23 ≡ suc k = omega only (big) in
+            finish-t r x x b back (sym back ∙ tie-big b small r k field (omega only (finite)) (omega only (big)))
+      ]
+
+  -- The sign bit, alone or on 1.0.
+  pub sign-alone : bit_and b 2147483648 ≡ cond (leb (2 ^ 31) b) (2 ^ 31) 0
+  sign-alone = bit_and-two-pow 31 b ∙ ap (λ c. cond c (2 ^ 31) 0) (top-bit 31 b small)
+
+  pub sign-one : bit_or 1065353216 (bit_and b 2147483648)
+      ≡ 1065353216 + cond (leb (2 ^ 31) b) (2 ^ 31) 0
+  sign-one = sign-or 31 1065353216 b (omega only) ∙ ap (λ c. 1065353216 + cond c (2 ^ 31) 0) (top-bit 31 b small)
+
+pub rounding-rintf-returns-then-field-ge150 {𝓁} : rounding-rintf-returns-then-field-ge150-goal {𝓁}
+rounding-rintf-returns-then-field-ge150 known =
+  let b = known.to_bits-ix.result in
+  let x = known.args.x in
+  let back : of_bits binary32 b ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary32 x known.ranges.x.0) in
+  let field : known.field.result ≡ b % 2 ^ 31 / 2 ^ 23 = known.field.is ∙ field-is b in
+  tie-x-whole ties_even b known.to_bits-ix.range x back (omega only (field, known.if-field-ge150.is))
+
+pub rounding-roundf-returns-then-field-ge150 {𝓁} : rounding-roundf-returns-then-field-ge150-goal {𝓁}
+rounding-roundf-returns-then-field-ge150 known =
+  let b = known.to_bits-ix.result in
+  let x = known.args.x in
+  let back : of_bits binary32 b ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary32 x known.ranges.x.0) in
+  let field : known.field.result ≡ b % 2 ^ 31 / 2 ^ 23 = known.field.is ∙ field-is b in
+  tie-x-whole ties_away b known.to_bits-ix.range x back (omega only (field, known.if-field-ge150.is))
+
+pub rounding-rintf-returns-then-field-ge127 {𝓁} : rounding-rintf-returns-then-field-ge127-goal {𝓁}
+rounding-rintf-returns-then-field-ge127 known =
+  let b = known.to_bits-ix.result in
+  let x = known.args.x in
+  let back : of_bits binary32 b ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary32 x known.ranges.x.0) in
+  let field : known.field.result ≡ b % 2 ^ 31 / 2 ^ 23 = known.field.is ∙ field-is b in
+  let i = known.field.result - 127 in
+  let j = 23 - i in
+  let high : known.field.result < 150 = known.if-field-ge150.is in
+  let low : 127 ≤ known.field.result = known.if-field-ge127.is in
+  let k = b % 2 ^ 31 / 2 ^ 23 - 1 in
+  let field2 : b % 2 ^ 31 / 2 ^ 23 ≡ suc k = omega only (field, low) in
+  let mask : known.m.result ≡ 2 ^ j - 1 = known.m.is ∙ mask-is i (omega only (high)) in
+  let jeq : 150 - known.field.result ≡ j = omega only (high, low) in
+  let bit : bit_and (b / 2 ^ (150 - known.field.result)) 1 ≡ b / 2 ^ j % 2 =
+    ap (λ n. bit_and (b / 2 ^ n) 1) jeq ∙ low-mask 1 (b / 2 ^ j) in
+  let half : known.m.result / 2 ^ 1 ≡ 2 ^ (j - 1) - 1 =
+    ap (λ n. n / 2) mask ∙ half-mask j (omega only (high, low)) in
+  let iy-is : known.iy.result ≡ b + (2 ^ (j - 1) - 1 + b / 2 ^ j % 2) = known.iy.is ∙ omega only (half, bit) in
+  let cut : bit_and known.iy.result (2 ^ 32 - 1 - known.m.result) ≡ known.iy.result / 2 ^ j * 2 ^ j =
+    ap (λ n. bit_and known.iy.result (2 ^ 32 - 1 - n)) known.m.is ∙ ap (bit_and known.iy.result) (mask-pow i (omega only (high)))
+      ∙ bit_and-bit_not-two-pow-sub-one 32 j known.iy.result known.iy.range in
+  finish-t ties_even x known.from_bits.result b back
+    (known.from_bits.ensures.value ∙ ap (of_bits binary32) cut
+      ∙ ap (λ n. of_bits binary32 (n / 2 ^ j * 2 ^ j)) iy-is
+      ∙ even-mid b known.to_bits-ix.range k j field2 (omega only (field, low, high)) (omega only) (omega only (high, low)))
+
+pub rounding-roundf-returns-then-field-ge127 {𝓁} : rounding-roundf-returns-then-field-ge127-goal {𝓁}
+rounding-roundf-returns-then-field-ge127 known =
+  let b = known.to_bits-ix.result in
+  let x = known.args.x in
+  let back : of_bits binary32 b ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary32 x known.ranges.x.0) in
+  let field : known.field.result ≡ b % 2 ^ 31 / 2 ^ 23 = known.field.is ∙ field-is b in
+  let i = known.field.result - 127 in
+  let j = 23 - i in
+  let high : known.field.result < 150 = known.if-field-ge150.is in
+  let low : 127 ≤ known.field.result = known.if-field-ge127.is in
+  let k = b % 2 ^ 31 / 2 ^ 23 - 1 in
+  let field2 : b % 2 ^ 31 / 2 ^ 23 ≡ suc k = omega only (field, low) in
+  let mask : known.m.result ≡ 2 ^ j - 1 = known.m.is ∙ mask-is i (omega only (high)) in
+  let half : known.m.result / 2 ^ 1 ≡ 2 ^ (j - 1) - 1 =
+    ap (λ n. n / 2) mask ∙ half-mask j (omega only (high, low)) in
+  let hp : 0 < 2 ^ (j - 1) = two-pow-pos (j - 1) in
+  let iy-is : known.iy.result ≡ b + 2 ^ (j - 1) = known.iy.is ∙ omega only (half, hp) in
+  let cut : bit_and known.iy.result (2 ^ 32 - 1 - known.m.result) ≡ known.iy.result / 2 ^ j * 2 ^ j =
+    ap (λ n. bit_and known.iy.result (2 ^ 32 - 1 - n)) known.m.is ∙ ap (bit_and known.iy.result) (mask-pow i (omega only (high)))
+      ∙ bit_and-bit_not-two-pow-sub-one 32 j known.iy.result known.iy.range in
+  finish-t ties_away x known.from_bits.result b back
+    (known.from_bits.ensures.value ∙ ap (of_bits binary32) cut
+      ∙ ap (λ n. of_bits binary32 (n / 2 ^ j * 2 ^ j)) iy-is
+      ∙ away-mid b known.to_bits-ix.range k j field2 (omega only (field, low, high)) (omega only) (omega only (high, low)))
+
+pub rounding-rintf-returns-then-ix-ne0 {𝓁} : rounding-rintf-returns-then-ix-ne0-goal {𝓁}
+rounding-rintf-returns-then-ix-ne0 known =
+  let b = known.to_bits-ix.result in
+  let x = known.args.x in
+  let small = known.to_bits-ix.range in
+  let back : of_bits binary32 b ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary32 x known.ranges.x.0) in
+  let field : known.field.result ≡ b % 2 ^ 31 / 2 ^ 23 = known.field.is ∙ field-is b in
+  let low : bit_and b 8388607 ≡ b % 2 ^ 23 = low-mask 23 b in
+  let some : 0 < b % 2 ^ 23 = omega only (low, known.if-ix-ne0.is) in
+  finish-t ties_even x known.from_bits-then-ix-ne0.result b back
+    (known.from_bits-then-ix-ne0.ensures.value ∙ ap (of_bits binary32) (sign-one ties_even b small x back)
+      ∙ even-half-one b small (omega only (field, known.if-field-eq126.is)) some)
+
+pub rounding-roundf-returns-then-field-eq126 {𝓁} : rounding-roundf-returns-then-field-eq126-goal {𝓁}
+rounding-roundf-returns-then-field-eq126 known =
+  let b = known.to_bits-ix.result in
+  let x = known.args.x in
+  let small = known.to_bits-ix.range in
+  let back : of_bits binary32 b ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary32 x known.ranges.x.0) in
+  let field : known.field.result ≡ b % 2 ^ 31 / 2 ^ 23 = known.field.is ∙ field-is b in
+  finish-t ties_away x known.from_bits-then-field-eq126.result b back
+    (known.from_bits-then-field-eq126.ensures.value ∙ ap (of_bits binary32) (sign-one ties_away b small x back)
+      ∙ away-half b small (omega only (field, known.if-field-eq126.is)))
+
+pub rounding-rintf-returns {𝓁} : rounding-rintf-returns-goal {𝓁}
+rounding-rintf-returns known =
+  let b = known.to_bits-ix.result in
+  let x = known.args.x in
+  let small = known.to_bits-ix.range in
+  let back : of_bits binary32 b ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary32 x known.ranges.x.0) in
+  let field : known.field.result ≡ b % 2 ^ 31 / 2 ^ 23 = known.field.is ∙ field-is b in
+  let zero : of_bits binary32 (bit_and b 2147483648) ≡ of_bits binary32 (cond (leb (2 ^ 31) b) (2 ^ 31) 0) =
+    ap (of_bits binary32) (sign-alone ties_even b small x back) in
+  finish-t ties_even x known.from_bits-2.result b back (known.from_bits-2.ensures.value ∙ zero ∙
+    elim known.if-field-eq126.branch [
+      | inl way ↦
+          let low : bit_and b 8388607 ≡ b % 2 ^ 23 = low-mask 23 b in
+          even-half-zero b small (omega only (field, way.if-field-eq126.is)) (omega only (low, way.if-ix-ne0.is))
+      | inr way ↦ even-tiny b small (omega only (field, way.if-field-eq126.is, known.if-field-ge127.is))
+    ])
+
+pub rounding-roundf-returns {𝓁} : rounding-roundf-returns-goal {𝓁}
+rounding-roundf-returns known =
+  let b = known.to_bits-ix.result in
+  let x = known.args.x in
+  let small = known.to_bits-ix.range in
+  let back : of_bits binary32 b ≡ x = rw known.to_bits-ix.ensures.value (of_bits-to_bits binary32 x known.ranges.x.0) in
+  let field : known.field.result ≡ b % 2 ^ 31 / 2 ^ 23 = known.field.is ∙ field-is b in
+  finish-t ties_away x known.from_bits-2.result b back (known.from_bits-2.ensures.value
+    ∙ ap (of_bits binary32) (sign-alone ties_away b small x back)
+    ∙ away-tiny b small (omega only (field, known.if-field-eq126.is, known.if-field-ge127.is)))

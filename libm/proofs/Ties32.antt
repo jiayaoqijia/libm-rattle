@@ -1,0 +1,327 @@
+-- Copyright 2026 The libm-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The nearest whole number to an f32, by its bits: a half is added, and the last j bits are cleared.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use Bool, cond, false, true, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≡◌, ◌≤◌
+from RattleGenerated.Prelude use inl, inr, ◌⊎◌
+from Rattle.libm.crate.proofs.Fields use hid-mod, of_bits-fields
+from Rattle.libm.crate.proofs.Value use rescale
+from Rattle.libm.crate.proofs.Whole32 use
+    canon-of, normal-parts, one-is, scale-sum, special-r, split-sum, to-round, value-at, zero-is
+from Rattle.libm.crate.proofs.Ties use
+    away-arith, away-of-value, away-one, away-zero, even-arith, even-of-value, even-one, even-zero, whole-of-value
+from RattleIeee.Arithmetic use Rounding, ties_away, ties_even, to_whole
+from RattleIeee.Bits use of_bits, of_fields, quiet
+from RattleIeee.Float use Float, binary32, canonicalize, inf, nan
+from RattleIeee.Round use odd, round
+from RattleSep.Proofs.Ieee.Exact use HasValue, odd_sign
+from RattleSep.Proofs.Ieee.Nan use to_whole_canonical
+from native.Bits use two-pow-pos
+from native.Bool use eqb, leb
+from native.Nat use
+    add-mul, add-mul-div_left, div-add-mod, div-eq_of_lt, div-eq_of_lt-le, lt_of_mul-lt-mul_right, mod-lt, mul-add,
+    mul-le-mul_left, mul-lt-mul_of_pos_right, mul-one, mul_assoc, mul_comm, one-mul, pow-add, pow-le-pow_right, pow-suc,
+    suc-mul, zero-add
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+-- What the answers of the code end with, for any rounding.
+pub finish-t : (r : Rounding) (x y : Float) (b : ℕ) → of_bits binary32 b ≡ x
+    → y ≡ to_whole r binary32 (of_bits binary32 b) → canonicalize y ≡ to_whole r binary32 x
+finish-t r x y b back same =
+    ap canonicalize same ∙ canon-of _ (to_whole_canonical r binary32 (of_bits binary32 b)) ∙ ap (to_whole r binary32) back
+
+-- 2 ^ j is twice 2 ^ (j - 1), and the code's half of the mask is one less.
+pub half-pow : (j : ℕ) → 1 ≤ j → 2 ^ j ≡ 2 * 2 ^ (j - 1)
+half-pow j le =
+    let e : j ≡ suc (j - 1) = omega only (le) in
+    ap (λ n. 2 ^ n) e ∙ pow-suc 2 (j - 1) ∙ mul_comm (2 ^ (j - 1)) 2
+
+pub half-mask : (j : ℕ) → 1 ≤ j → (2 ^ j - 1) / 2 ≡ 2 ^ (j - 1) - 1
+half-mask j le =
+    let e = half-pow j le in
+    let p = two-pow-pos (j - 1) in
+    omega only (e, p)
+
+mod _ (b : ℕ) (small : b < 2 ^ 32) where
+  -- The value of a normal float, in units of 2 ^ -j.
+  pub mid-value : (k j : ℕ) → b % 2 ^ 31 / 2 ^ 23 ≡ suc k → suc k < 255 → k + j ≡ 149
+      → HasValue (of_bits binary32 b) (leb (2 ^ 31) b) (2 ^ 23 + b % 2 ^ 23) (2 ^ j)
+  mid-value k j field finite sum =
+      let s = leb (2 ^ 31) b in
+      let n = 2 ^ 23 + b % 2 ^ 23 in
+      let at : HasValue (of_bits binary32 b) s (n * 2 ^ k) (2 ^ 149) =
+        subst (λ y. HasValue y s (n * 2 ^ k) (2 ^ 149)) (sym (ap (of_bits binary32) (normal-parts b small k field)))
+          (value-at s k (b % 2 ^ 23) (mod-lt b (two-pow-pos 23)) finite) in
+      let s1 : 149 ≡ j + k = omega only (sum) in
+      let e : 2 ^ 149 ≡ 2 ^ j * 2 ^ k = ap (λ m. 2 ^ m) s1 ∙ pow-add 2 j k in
+      rescale (of_bits binary32 b) s n (2 ^ j) (2 ^ k) (two-pow-pos k)
+        (subst (λ m. HasValue (of_bits binary32 b) s (n * 2 ^ k) m) e at)
+
+  -- The pattern as the bits below the point and the quotient by 2 ^ j.
+  pub whole-is : (k j : ℕ) → b % 2 ^ 31 / 2 ^ 23 ≡ suc k → j ≤ 23
+      → b ≡ b % 2 ^ 23 % 2 ^ j
+        + 2 ^ j * (suc k * 2 ^ (23 - j) + b % 2 ^ 23 / 2 ^ j + cond (leb (2 ^ 31) b) (2 ^ (31 - j)) 0)
+  whole-is k j field le = normal-parts b small k field ∙ by-sign (leb (2 ^ 31) b)
+    where
+      by-sign : (c : Bool) → suc k * 2 ^ 23 + b % 2 ^ 23 + cond c (2 ^ 31) 0
+          ≡ b % 2 ^ 23 % 2 ^ j + 2 ^ j * (suc k * 2 ^ (23 - j) + b % 2 ^ 23 / 2 ^ j + cond c (2 ^ (31 - j)) 0)
+      by-sign true = grind (div-add-mod (b % 2 ^ 23) (2 ^ j), pow-add 2 (23 - j) j, pow-add 2 (31 - j) j)
+      by-sign false = grind (div-add-mod (b % 2 ^ 23) (2 ^ j), pow-add 2 (23 - j) j)
+
+  -- The last bit above the point is that of the whole part of the value.
+  pub parity : (k j : ℕ) → b % 2 ^ 31 / 2 ^ 23 ≡ suc k → k + j ≡ 149 → j ≤ 23
+      → b / 2 ^ j % 2 ≡ (2 ^ (23 - j) + b % 2 ^ 23 / 2 ^ j) % 2
+  parity k j field sum le =
+      let s = leb (2 ^ 31) b in
+      let u = b % 2 ^ 23 / 2 ^ j in
+      let v = b % 2 ^ 23 % 2 ^ j in
+      let q = suc k * 2 ^ (23 - j) + u + cond s (2 ^ (31 - j)) 0 in
+      let pj = two-pow-pos j in
+      let v_small : v < 2 ^ j = mod-lt (b % 2 ^ 23) pj in
+      let quotient : b / 2 ^ j ≡ q =
+        ap (λ n. n / 2 ^ j) (whole-is k j field le) ∙ add-mul-div_left v q pj ∙ ap (λ n. n + q) (div-eq_of_lt v_small)
+          ∙ zero-add q in
+      let top : cond s (2 ^ (31 - j)) 0 % 2 ≡ 0 = by-top s in
+      let cases : (j ≡ 23) ⊎ (j < 23) = omega only (le) in
+      let low : suc k * 2 ^ (23 - j) % 2 ≡ 2 ^ (23 - j) % 2 = elim cases [
+        | inl eq ↦
+            let e : 23 - j ≡ 0 = omega only (eq) in
+            let kk : k ≡ 126 = omega only (eq, sum) in
+            rw (e, kk) refl
+        | inr lt ↦
+            let e : 2 ^ (23 - j) ≡ 2 * 2 ^ (23 - j - 1) = half-pow (23 - j) (omega only (lt)) in
+            let m : suc k * 2 ^ (23 - j) ≡ 2 * (suc k * 2 ^ (23 - j - 1)) = grind only (e) in
+            omega only (m, e)
+      ] in
+      ap (λ n. n % 2) quotient ∙ omega only (top, low)
+    where
+      by-top : (c : Bool) → cond c (2 ^ (31 - j)) 0 % 2 ≡ 0
+      by-top true = let e : 2 ^ (31 - j) ≡ 2 * 2 ^ (31 - j - 1) = half-pow (31 - j) (omega only (le)) in omega only (e)
+      by-top false = refl
+
+  -- Adding a below 2 ^ j and clearing the last j bits gives the whole part of the value, or one more on a carry.
+  pub cut-pattern : (k j a : ℕ) → b % 2 ^ 31 / 2 ^ 23 ≡ suc k → k + j ≡ 149 → j ≤ 23 → a < 2 ^ j
+      → of_bits binary32 ((b + a) / 2 ^ j * 2 ^ j)
+        ≡ round binary32 (leb (2 ^ 31) b) (2 ^ (23 - j) + b % 2 ^ 23 / 2 ^ j + (b % 2 ^ 23 % 2 ^ j + a) / 2 ^ j) 1
+  cut-pattern k j a field sum le alt =
+      let s = leb (2 ^ 31) b in
+      let t = b % 2 ^ 23 in
+      let u = t / 2 ^ j in
+      let v = t % 2 ^ j in
+      let w = 2 ^ (23 - j) + u in
+      let pj = two-pow-pos j in
+      let t_small : t < 2 ^ 23 = mod-lt b (two-pow-pos 23) in
+      let v_small : v < 2 ^ j = mod-lt t pj in
+      let t_is : 2 ^ j * u + v ≡ t = div-add-mod t (2 ^ j) in
+      let s23 : 23 - j + j ≡ 23 = omega only (le) in
+      let s149 : j + k ≡ 149 = omega only (sum) in
+      let e23 : 2 ^ (23 - j) * 2 ^ j ≡ 2 ^ 23 = sym (pow-add 2 (23 - j) j) ∙ ap (λ n. 2 ^ n) s23 in
+      let e149 : 2 ^ j * 2 ^ k ≡ 2 ^ 149 = sym (pow-add 2 j k) ∙ ap (λ n. 2 ^ n) s149 in
+      let finite : suc k < 255 = omega only (sum) in
+      let q = suc k * 2 ^ (23 - j) + u + cond s (2 ^ (31 - j)) 0 in
+      let whole : b ≡ v + 2 ^ j * q = whole-is k j field le in
+      let cases : (v + a < 2 ^ j) ⊎ (2 ^ j ≤ v + a) = omega only in
+      elim cases [
+        | inl lo ↦
+            let none : (v + a) / 2 ^ j ≡ 0 = div-eq_of_lt lo in
+            let w2 : b + a ≡ v + a + 2 ^ j * q = omega only (whole) in
+            let quotient : (b + a) / 2 ^ j ≡ q =
+              ap (λ n. n / 2 ^ j) w2 ∙ add-mul-div_left (v + a) q pj ∙ ap (λ n. n + q) none ∙ zero-add q in
+            let cleared : (b + a) / 2 ^ j * 2 ^ j ≡ suc k * 2 ^ 23 + 2 ^ j * u + cond s (2 ^ 31) 0 =
+              ap (λ n. n * 2 ^ j) quotient ∙ back s in
+            let low_small : 2 ^ j * u < 2 ^ 23 = omega only (t_is, t_small) in
+            let exact : (2 ^ 23 + 2 ^ j * u) * 2 ^ k ≡ w * 2 ^ 149 =
+              scale-sum (2 ^ (23 - j)) (2 ^ j) u (2 ^ k) _ _ e23 e149 in
+            let tidy : w ≡ w + (v + a) / 2 ^ j = omega only (none) in
+            ap (of_bits binary32) cleared ∙ to-round s k (2 ^ j * u) w low_small finite exact
+              ∙ ap (λ n. round binary32 s n 1) tidy
+        | inr hi ↦
+            let one : (v + a) / 2 ^ j ≡ 1 =
+              div-eq_of_lt-le {k = 1} (2 ^ j) {m = v + a} (omega only (hi)) (omega only (v_small, alt)) in
+            let d0 : 2 ^ j * (q + 1) ≡ 2 ^ j * q + 2 ^ j = mul-add (2 ^ j) q 1 ∙ ap (λ n. 2 ^ j * q + n) (mul-one (2 ^ j)) in
+            let whole2 : b + a ≡ v + a - 2 ^ j + 2 ^ j * (q + 1) = omega only (whole, d0, hi) in
+            let quotient : (b + a) / 2 ^ j ≡ q + 1 =
+              ap (λ n. n / 2 ^ j) whole2 ∙ add-mul-div_left (v + a - 2 ^ j) (q + 1) pj
+                ∙ ap (λ n. n + (q + 1)) (div-eq_of_lt (omega only (v_small, alt))) ∙ zero-add (q + 1) in
+            let d1 : (q + 1) * 2 ^ j ≡ q * 2 ^ j + 2 ^ j = add-mul q 1 (2 ^ j) ∙ ap (λ n. q * 2 ^ j + n) (one-mul (2 ^ j)) in
+            let d2 : 2 ^ j * (u + 1) ≡ 2 ^ j * u + 2 ^ j = mul-add (2 ^ j) u 1 ∙ ap (λ n. 2 ^ j * u + n) (mul-one (2 ^ j)) in
+            let b3 : q * 2 ^ j ≡ suc k * 2 ^ 23 + 2 ^ j * u + cond s (2 ^ 31) 0 = back s in
+            let lifted : q * 2 ^ j + 2 ^ j ≡ suc k * 2 ^ 23 + 2 ^ j * (u + 1) + cond s (2 ^ 31) 0 = omega only (b3, d2) in
+            let cleared : (b + a) / 2 ^ j * 2 ^ j ≡ suc k * 2 ^ 23 + 2 ^ j * (u + 1) + cond s (2 ^ 31) 0 =
+              ap (λ n. n * 2 ^ j) quotient ∙ d1 ∙ lifted in
+            let u_small : u < 2 ^ (23 - j) =
+              lt_of_mul-lt-mul_right (2 ^ j) (omega only (t_is, t_small, e23, mul_comm u (2 ^ j))) in
+            let m1 : 2 ^ j * (u + 1) ≤ 2 ^ j * 2 ^ (23 - j) = mul-le-mul_left (2 ^ j) (omega only (u_small)) in
+            let fits_up : 2 ^ j * (u + 1) ≤ 2 ^ 23 = omega only (m1, e23, mul_comm (2 ^ j) (2 ^ (23 - j))) in
+            let w1 : 2 ^ (23 - j) + (u + 1) ≡ w + 1 = omega only in
+            let exact : (2 ^ 23 + 2 ^ j * (u + 1)) * 2 ^ k ≡ (w + 1) * 2 ^ 149 =
+              scale-sum (2 ^ (23 - j)) (2 ^ j) (u + 1) (2 ^ k) _ _ e23 e149 ∙ ap (λ n. n * 2 ^ 149) w1 in
+            let cases2 : (2 ^ j * (u + 1) < 2 ^ 23) ⊎ (2 ^ j * (u + 1) ≡ 2 ^ 23) = omega only (fits_up) in
+            let rounded : of_bits binary32 (suc k * 2 ^ 23 + 2 ^ j * (u + 1) + cond s (2 ^ 31) 0) ≡ round binary32 s (w + 1) 1 =
+              elim cases2 [
+                | inl lt ↦ to-round s k (2 ^ j * (u + 1)) (w + 1) lt finite exact
+                | inr eq ↦
+                    let sm : suc (suc k) * 2 ^ 23 ≡ suc k * 2 ^ 23 + 2 ^ 23 = suc-mul (suc k) (2 ^ 23) in
+                    let pat : suc k * 2 ^ 23 + 2 ^ j * (u + 1) + cond s (2 ^ 31) 0 ≡ suc (suc k) * 2 ^ 23 + 0 + cond s (2 ^ 31) 0 =
+                      omega only (eq, sm) in
+                    let p2 : 2 ^ suc k ≡ 2 ^ k * 2 = pow-suc 2 k in
+                    let e3 : (2 ^ 23 + 2 ^ j * (u + 1)) * 2 ^ k ≡ (2 ^ 23 + 2 ^ 23) * 2 ^ k = ap (λ n. (2 ^ 23 + n) * 2 ^ k) eq in
+                    let ex2 : (2 ^ 23 + 0) * 2 ^ suc k ≡ (w + 1) * 2 ^ 149 = omega only (p2, e3, exact) in
+                    ap (of_bits binary32) pat ∙ to-round s (suc k) 0 (w + 1) (two-pow-pos 23) (omega only (sum)) ex2
+              ] in
+            let tidy : w + 1 ≡ w + (v + a) / 2 ^ j = omega only (one) in
+            ap (of_bits binary32) cleared ∙ rounded ∙ ap (λ n. round binary32 s n 1) tidy
+      ]
+    where
+      back : (c : Bool) → (suc k * 2 ^ (23 - j) + b % 2 ^ 23 / 2 ^ j + cond c (2 ^ (31 - j)) 0) * 2 ^ j
+          ≡ suc k * 2 ^ 23 + 2 ^ j * (b % 2 ^ 23 / 2 ^ j) + cond c (2 ^ 31) 0
+      back true = grind (pow-add 2 (23 - j) j, pow-add 2 (31 - j) j)
+      back false = grind (pow-add 2 (23 - j) j)
+
+  -- Between 1 and 2 ^ 23, ties away: add 2 ^ (j - 1) and clear the last j bits.
+  pub away-mid : (k j : ℕ) → b % 2 ^ 31 / 2 ^ 23 ≡ suc k → k + j ≡ 149 → j ≤ 23 → 1 ≤ j
+      → of_bits binary32 ((b + 2 ^ (j - 1)) / 2 ^ j * 2 ^ j) ≡ to_whole ties_away binary32 (of_bits binary32 b)
+  away-mid k j field sum le one =
+      let s = leb (2 ^ 31) b in
+      let t = b % 2 ^ 23 in
+      let u = t / 2 ^ j in
+      let v = t % 2 ^ j in
+      let w = 2 ^ (23 - j) + u in
+      let h = 2 ^ (j - 1) in
+      let hp : 0 < h = two-pow-pos (j - 1) in
+      let ish : 2 ^ j ≡ 2 * h = half-pow j one in
+      let t_is : 2 ^ j * u + v ≡ t = div-add-mod t (2 ^ j) in
+      let s23 : 23 - j + j ≡ 23 = omega only (le) in
+      let e23 : 2 ^ (23 - j) * 2 ^ j ≡ 2 ^ 23 = sym (pow-add 2 (23 - j) j) ∙ ap (λ n. 2 ^ n) s23 in
+      let num : 2 ^ 23 + t ≡ v + 2 ^ j * w = split-sum (2 ^ (23 - j)) (2 ^ j) u v _ _ e23 t_is in
+      let value = mid-value k j field (omega only (sum)) sum in
+      cut-pattern k j h field sum le (omega only (ish, hp))
+        ∙ sym (away-of-value binary32 (of_bits binary32 b) s (2 ^ 23 + t) (2 ^ j) (two-pow-pos j) value
+          ∙ ap (λ n. round binary32 s n 1) (away-arith (2 ^ 23 + t) v w h (2 ^ j) hp ish num))
+
+  -- Between 1 and 2 ^ 23, ties to even: add 2 ^ (j - 1) - 1 and the last bit above the point, and clear the last j bits.
+  pub even-mid : (k j : ℕ) → b % 2 ^ 31 / 2 ^ 23 ≡ suc k → k + j ≡ 149 → j ≤ 23 → 1 ≤ j
+      → of_bits binary32 ((b + (2 ^ (j - 1) - 1 + b / 2 ^ j % 2)) / 2 ^ j * 2 ^ j)
+        ≡ to_whole ties_even binary32 (of_bits binary32 b)
+  even-mid k j field sum le one =
+      let s = leb (2 ^ 31) b in
+      let t = b % 2 ^ 23 in
+      let u = t / 2 ^ j in
+      let v = t % 2 ^ j in
+      let w = 2 ^ (23 - j) + u in
+      let h = 2 ^ (j - 1) in
+      let hp : 0 < h = two-pow-pos (j - 1) in
+      let ish : 2 ^ j ≡ 2 * h = half-pow j one in
+      let t_is : 2 ^ j * u + v ≡ t = div-add-mod t (2 ^ j) in
+      let v_small : v < 2 ^ j = mod-lt t (two-pow-pos j) in
+      let s23 : 23 - j + j ≡ 23 = omega only (le) in
+      let e23 : 2 ^ (23 - j) * 2 ^ j ≡ 2 ^ 23 = sym (pow-add 2 (23 - j) j) ∙ ap (λ n. 2 ^ n) s23 in
+      let num : 2 ^ 23 + t ≡ v + 2 ^ j * w = split-sum (2 ^ (23 - j)) (2 ^ j) u v _ _ e23 t_is in
+      let value = mid-value k j field (omega only (sum)) sum in
+      let bit : b / 2 ^ j % 2 ≡ w % 2 = parity k j field sum le in
+      let par : w % 2 ≤ 1 = omega only in
+      ap (λ n. of_bits binary32 ((b + (h - 1 + n)) / 2 ^ j * 2 ^ j)) bit
+        ∙ cut-pattern k j (h - 1 + w % 2) field sum le (omega only (ish, hp, par))
+        ∙ sym (even-of-value binary32 (of_bits binary32 b) s (2 ^ 23 + t) (2 ^ j) (two-pow-pos j) value
+          ∙ ap (λ n. round binary32 s n 1) (even-arith (2 ^ 23 + t) v w h (2 ^ j) hp ish num v_small))
+
+  -- Below one half: the value is less than half a unit.
+  pub tiny-value : b % 2 ^ 31 / 2 ^ 23 < 126
+      → (v : ℕ) × HasValue (of_bits binary32 b) (leb (2 ^ 31) b) v (2 ^ 149) × (2 * v < 2 ^ 149)
+  tiny-value below = by-field (b % 2 ^ 31 / 2 ^ 23) refl below
+    where
+      by-field : (n : ℕ) → b % 2 ^ 31 / 2 ^ 23 ≡ n → n < 126
+          → (v : ℕ) × HasValue (of_bits binary32 b) (leb (2 ^ 31) b) v (2 ^ 149) × (2 * v < 2 ^ 149)
+      by-field zero field below =
+          let s = leb (2 ^ 31) b in
+          let t = b % 2 ^ 23 in
+          let fields : of_bits binary32 b ≡ odd 24 s t 0 149 =
+            of_bits-fields binary32 b ∙ ap (λ n. of_fields binary32 s n t) field in
+          let at : HasValue (of_bits binary32 b) s (t * 2 ^ 0) (2 ^ 149) =
+            subst (λ y. HasValue y s (t * 2 ^ 0) (2 ^ 149)) (sym fields) (odd_sign 24 s t 0 149) in
+          let t_small : t < 2 ^ 23 = mod-lt b (two-pow-pos 23) in
+          (t * 2 ^ 0, at, omega only (t_small))
+      by-field (suc k) field below =
+          let n = 2 ^ 23 + b % 2 ^ 23 in
+          let t_small : b % 2 ^ 23 < 2 ^ 23 = mod-lt b (two-pow-pos 23) in
+          let bound : 2 ^ k ≤ 2 ^ 124 = pow-le-pow_right {n = 2} omega {i = k} {j = 124} (omega only (below)) in
+          let a : n * 2 ^ k < 2 ^ 24 * 2 ^ k = mul-lt-mul_of_pos_right (omega only (t_small)) (two-pow-pos k) in
+          let c : 2 ^ 24 * 2 ^ k ≤ 2 ^ 24 * 2 ^ 124 = mul-le-mul_left (2 ^ 24) bound in
+          let at : HasValue (of_bits binary32 b) (leb (2 ^ 31) b) (n * 2 ^ k) (2 ^ 149) =
+            subst (λ y. HasValue y (leb (2 ^ 31) b) (n * 2 ^ k) (2 ^ 149))
+              (sym (ap (of_bits binary32) (normal-parts b small k field)))
+              (value-at (leb (2 ^ 31) b) k (b % 2 ^ 23) t_small (omega only (below))) in
+          (n * 2 ^ k, at, omega only (a, c))
+
+  pub away-tiny : b % 2 ^ 31 / 2 ^ 23 < 126
+      → of_bits binary32 (cond (leb (2 ^ 31) b) (2 ^ 31) 0) ≡ to_whole ties_away binary32 (of_bits binary32 b)
+  away-tiny below =
+      let (v, at, lt) = tiny-value below in
+      zero-is (leb (2 ^ 31) b) ∙ sym (away-of-value binary32 (of_bits binary32 b) _ v (2 ^ 149) (two-pow-pos 149) at
+        ∙ ap (λ n. round binary32 (leb (2 ^ 31) b) n 1) (away-zero v (2 ^ 149) lt))
+
+  pub even-tiny : b % 2 ^ 31 / 2 ^ 23 < 126
+      → of_bits binary32 (cond (leb (2 ^ 31) b) (2 ^ 31) 0) ≡ to_whole ties_even binary32 (of_bits binary32 b)
+  even-tiny below =
+      let (v, at, lt) = tiny-value below in
+      zero-is (leb (2 ^ 31) b) ∙ sym (even-of-value binary32 (of_bits binary32 b) _ v (2 ^ 149) (two-pow-pos 149) at
+        ∙ ap (λ n. round binary32 (leb (2 ^ 31) b) n 1) (even-zero v (2 ^ 149) (omega only (lt)) (omega only (lt))))
+
+  -- From one half to one: the field is 126, and the value is (2 ^ 23 + t) / 2 ^ 24.
+  pub away-half : b % 2 ^ 31 / 2 ^ 23 ≡ 126
+      → of_bits binary32 (1065353216 + cond (leb (2 ^ 31) b) (2 ^ 31) 0)
+        ≡ to_whole ties_away binary32 (of_bits binary32 b)
+  away-half field =
+      let t_small : b % 2 ^ 23 < 2 ^ 23 = mod-lt b (two-pow-pos 23) in
+      let value = mid-value 125 24 field (omega only) (omega only) in
+      one-is (leb (2 ^ 31) b) ∙ sym (away-of-value binary32 (of_bits binary32 b) _ _ _ (two-pow-pos 24) value
+        ∙ ap (λ n. round binary32 (leb (2 ^ 31) b) n 1) (away-one (2 ^ 23 + b % 2 ^ 23) (2 ^ 24) (omega only) (omega only (t_small))))
+
+  pub even-half-one : b % 2 ^ 31 / 2 ^ 23 ≡ 126 → 0 < b % 2 ^ 23
+      → of_bits binary32 (1065353216 + cond (leb (2 ^ 31) b) (2 ^ 31) 0)
+        ≡ to_whole ties_even binary32 (of_bits binary32 b)
+  even-half-one field some =
+      let t_small : b % 2 ^ 23 < 2 ^ 23 = mod-lt b (two-pow-pos 23) in
+      let value = mid-value 125 24 field (omega only) (omega only) in
+      one-is (leb (2 ^ 31) b) ∙ sym (even-of-value binary32 (of_bits binary32 b) _ _ _ (two-pow-pos 24) value
+        ∙ ap (λ n. round binary32 (leb (2 ^ 31) b) n 1)
+            (even-one (2 ^ 23 + b % 2 ^ 23) (2 ^ 24) (omega only (some)) (omega only (t_small))))
+
+  pub even-half-zero : b % 2 ^ 31 / 2 ^ 23 ≡ 126 → b % 2 ^ 23 ≡ 0
+      → of_bits binary32 (cond (leb (2 ^ 31) b) (2 ^ 31) 0) ≡ to_whole ties_even binary32 (of_bits binary32 b)
+  even-half-zero field none =
+      let value = mid-value 125 24 field (omega only) (omega only) in
+      zero-is (leb (2 ^ 31) b) ∙ sym (even-of-value binary32 (of_bits binary32 b) _ _ _ (two-pow-pos 24) value
+        ∙ ap (λ n. round binary32 (leb (2 ^ 31) b) n 1)
+            (even-zero (2 ^ 23 + b % 2 ^ 23) (2 ^ 24) (omega only (none)) (omega only (none))))
+
+  -- Above 2 ^ 23 every float is whole, and the infinities and NaNs are their own whole parts.
+  pub tie-big : (r : Rounding) (k : ℕ) → b % 2 ^ 31 / 2 ^ 23 ≡ suc k → suc k < 255 → 149 ≤ k
+      → of_bits binary32 b ≡ to_whole r binary32 (of_bits binary32 b)
+  tie-big r k field finite big =
+      let s = leb (2 ^ 31) b in
+      let v = 2 ^ 23 + b % 2 ^ 23 in
+      let w = v * 2 ^ (k - 149) in
+      let back : k ≡ k - 149 + 149 = omega only (big) in
+      let split : 2 ^ k ≡ 2 ^ (k - 149) * 2 ^ 149 = ap (λ n. 2 ^ n) back ∙ pow-add 2 (k - 149) 149 in
+      let same : v * 2 ^ k ≡ w * 2 ^ 149 = ap (λ n. v * n) split ∙ sym (mul_assoc v (2 ^ (k - 149)) (2 ^ 149)) in
+      let at : HasValue (of_bits binary32 b) s (v * 2 ^ k) (2 ^ 149) =
+        subst (λ y. HasValue y s (v * 2 ^ k) (2 ^ 149)) (sym (ap (of_bits binary32) (normal-parts b small k field)))
+          (value-at s k (b % 2 ^ 23) (mod-lt b (two-pow-pos 23)) finite) in
+      let at2 : HasValue (of_bits binary32 b) s (w * 2 ^ 149) (2 ^ 149) =
+        subst (λ n. HasValue (of_bits binary32 b) s n (2 ^ 149)) same at in
+      ap (of_bits binary32) (normal-parts b small k field)
+        ∙ to-round s k (b % 2 ^ 23) w (mod-lt b (two-pow-pos 23)) finite same
+        ∙ sym (whole-of-value r binary32 (of_bits binary32 b) s w (2 ^ 149) (two-pow-pos 149) at2)
+
+  pub tie-special : (r : Rounding) → b % 2 ^ 31 / 2 ^ 23 ≡ 255
+      → canonicalize (of_bits binary32 b) ≡ to_whole r binary32 (of_bits binary32 b)
+  tie-special r field =
+      let s = leb (2 ^ 31) b in
+      let t = b % 2 ^ 23 in
+      let fields : of_bits binary32 b ≡ cond (eqb t 0) (inf s) (nan s (leb (quiet binary32) t) (t % quiet binary32)) =
+        of_bits-fields binary32 b ∙ ap (λ n. of_fields binary32 s n t) field in
+      ap canonicalize fields ∙ special-r r s (eqb t 0) (leb (quiet binary32) t) (t % quiet binary32)
+        ∙ ap (to_whole r binary32) (sym fields)
